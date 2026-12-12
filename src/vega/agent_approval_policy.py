@@ -4,7 +4,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .approval_policy_config import bounded_approval_policy_digest
-from .agent_change_contract import ChangeContract, ExecutionPlan, work_item_verification_commands
+from .agent_change_contract import (
+    ChangeContract,
+    ExecutionPlan,
+    unregistered_verification_commands,
+    verification_budget_overruns,
+)
 from .project_config import (
     ProjectConfig,
     load_project_config,
@@ -291,36 +296,13 @@ def _verification_reasons(
     }
     if not registered:
         return ["`.vega.yaml` 没有登记验证命令"]
-    proposed = [
-        *contract.required_verification,
-        *[
-            command
-            for item in execution_plan.work_items
-            for command in item.verification
-        ],
-        *execution_plan.additional_checks,
-    ]
-    unknown = sorted(
-        {
-            command.strip()
-            for command in proposed
-            if command.strip() not in registered
-        }
-    )
-    reasons = (
-        ["存在未登记验证命令：" + "；".join(unknown)]
-        if unknown
-        else []
-    )
-    for index, item in enumerate(execution_plan.work_items):
-        commands = work_item_verification_commands(
-            item, contract.required_verification, execution_plan.additional_checks,
-            is_final=index == len(execution_plan.work_items) - 1,
-        )
-        if len(commands) > config.verification.max_commands:
-            reasons.append(
-                f"{item.work_item_id} 的验证命令超过项目 max_commands"
-            )
+    items = execution_plan.work_items
+    required = contract.required_verification
+    additional = execution_plan.additional_checks
+    unknown = unregistered_verification_commands(items, required, additional, registered)
+    reasons = ["存在未登记验证命令：" + "；".join(unknown)] if unknown else []
+    for item_id, _ in verification_budget_overruns(items, required, additional, config.verification.max_commands):
+        reasons.append(f"{item_id} 的验证命令超过项目 max_commands")
     return reasons
 
 

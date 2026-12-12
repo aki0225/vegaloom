@@ -8,7 +8,8 @@ from .agent_change_contract import (
     ChangeContract,
     ExecutionPlan,
     ExecutionWorkItem,
-    work_item_verification_commands,
+    unregistered_verification_commands,
+    verification_budget_overruns,
 )
 from .agent_planning import (
     PLANNING_REPORT_ARTIFACT,
@@ -303,57 +304,24 @@ def _compile_verification(
     registered: dict[str, str],
     config: ProjectConfig,
 ) -> list[str]:
-    proposed = [
-        *proposal.contract_proposal.verification_suggestions,
-        *[
-            command
-            for item in proposal.execution_plan.work_items
-            for command in item.verification
-        ],
-        *proposal.execution_plan.additional_check_suggestions,
-    ]
-    unknown = sorted(
-        {
-            command.strip()
-            for command in proposed
-            if command.strip() not in registered
-        }
-    )
+    items = proposal.execution_plan.work_items
+    suggestions = proposal.contract_proposal.verification_suggestions
+    additional = proposal.execution_plan.additional_check_suggestions
+    unknown = unregistered_verification_commands(items, suggestions, additional, registered)
     if unknown:
         raise ValueError(
             "verification：Proposal 包含未在 `.vega.yaml` 登记的命令："
             + "；".join(unknown)
         )
-    required = list(
-        dict.fromkeys(
-            registered[command.strip()]
-            for command in proposal.contract_proposal.verification_suggestions
+    required = list(dict.fromkeys(registered[command.strip()] for command in suggestions))
+    for item_id, command_count in verification_budget_overruns(
+        items, required, additional, config.verification.max_commands,
+    ):
+        raise ValueError(
+            f"verification：{item_id} 将执行 {command_count} 条命令，"
+            "超过 `.vega.yaml` 的 max_commands"
         )
-    )
-    _validate_verification_budget(proposal, required, config)
     return required
-
-
-def _validate_verification_budget(
-    proposal: PlanningProposal,
-    required: list[str],
-    config: ProjectConfig,
-) -> None:
-    """按每次真实 Gate 会执行的命令数检查预算，而不是只看合同列表。"""
-
-    items = proposal.execution_plan.work_items
-    additional = proposal.execution_plan.additional_check_suggestions
-    for index, item in enumerate(items):
-        commands = work_item_verification_commands(
-            item, required, additional, is_final=index == len(items) - 1,
-        )
-        command_count = len(commands)
-        if command_count > config.verification.max_commands:
-            raise ValueError(
-                "verification："
-                f"{item.work_item_id} 将执行 {command_count} 条命令，"
-                "超过 `.vega.yaml` 的 max_commands"
-            )
 
 
 def _likely_files(proposal: PlanningProposal) -> list[str]:
