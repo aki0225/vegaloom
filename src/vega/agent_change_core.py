@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .agent_worker_evidence import load_child_state, load_finish_summary, require_child_quiescent
 from .loop_project_policy import apply_runner_defaults, load_stable_start_policy
 from .models import BriefInput, BriefState, LoopAutomationState
 from .redaction import write_redacted_json_once
@@ -13,7 +16,47 @@ from .run_utils import create_run_dir, resolve_run_dir
 from .tracked_workspace import normalize_comparison_paths, validate_comparison_base
 
 if TYPE_CHECKING:
+    from .finish_runtime import FinishRuntime
     from .loop_runtime import LoopAutomationRuntime
+    from .workspace_inventory import WorkspaceSnapshot
+
+
+@dataclass(frozen=True)
+class CoreChild:
+    child_dir: Path
+    repo: Path
+    finish_runtime: FinishRuntime
+
+    def verify(
+        self,
+        runtime: LoopAutomationRuntime,
+        *,
+        worker_name: str,
+        reviewer_name: str,
+        commands: Sequence[str],
+        retry_baseline: WorkspaceSnapshot | None = None,
+        acceptance_supplement: str = "",
+    ) -> LoopAutomationState:
+        runtime.continue_assist(
+            self.child_dir.name,
+            self.repo,
+            worker_name=worker_name,
+            reviewer_name=reviewer_name,
+            verify=True,
+            verification_commands=list(commands),
+            verification_retry_baseline=retry_baseline,
+            **({"acceptance_supplement": acceptance_supplement} if acceptance_supplement else {}),
+        )
+        return self.finish()
+
+    def finish(self) -> LoopAutomationState:
+        self.finish_runtime.run(self.child_dir.name)
+        require_child_quiescent(self.child_dir)
+        return load_child_state(self.child_dir, self.repo)
+
+    def load_summary(self) -> dict[str, object]:
+        # 分开读取，摘要损坏时首次执行仍能记录已核验的 child 状态。
+        return load_finish_summary(self.child_dir, self.child_dir.name)
 
 
 def reserve_change_core_child(runtime: LoopAutomationRuntime) -> Path:
