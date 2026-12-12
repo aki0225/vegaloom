@@ -20,11 +20,10 @@ from .agent_change_contract import (
     ExecutionWorkItem,
     validate_work_item_order,
 )
-from .agent_contract import AgentPlan, AgentState, GitOidText, StrictAgentModel
+from .agent_contract import AgentCheckpoint, AgentPlan, AgentState, GitOidText, StrictAgentModel, canonical_digest
 from .agent_persistence import load_agent_checkpoint
 from .git_read import run_git_bytes
-from .loop_artifact_io import read_native_text_artifact
-from .redaction import assert_not_sensitive_path
+from .redaction import assert_not_sensitive_path, redact_text
 from .scope_path_matching import path_matches_pattern
 
 
@@ -52,6 +51,7 @@ PLANNING_REQUEST_ARTIFACT = "planning-request.json"
 PLANNING_CONTEXT_ARTIFACT = "project-context.md"
 PLANNING_PROPOSAL_ARTIFACT = "planning-proposal.json"
 PLANNING_REPORT_ARTIFACT = "planning-proposal.md"
+PLANNING_PUBLICATION_REFS = (PLANNING_PROPOSAL_ARTIFACT, PLANNING_REPORT_ARTIFACT)
 
 
 class PlanningSourceRef(StrictAgentModel):
@@ -296,22 +296,67 @@ def _validate_planning_identity(
         raise ValueError("Planning Proposal 的 source_revision 已漂移")
 
 
+def planning_checkpoint_matches(state: AgentState, checkpoint: AgentCheckpoint) -> bool:
+    return (
+        state.run_kind == "change"
+        and state.contract_revision is None
+        and checkpoint.run_id == state.run_id
+        and checkpoint.checkpoint_id == state.latest_checkpoint_id
+        and checkpoint.phase == state.phase
+        and checkpoint.current_work_item == state.current_work_item
+        and checkpoint.workspace_fingerprint == state.workspace_fingerprint
+        and checkpoint.state_version + 1 == state.state_version
+    )
+
+
+def planning_checkpoint_digest(
+    state: AgentState, checkpoint: AgentCheckpoint | None,
+) -> str | None:
+    if (
+        checkpoint is not None
+        and planning_checkpoint_matches(state, checkpoint)
+        and (checkpoint.phase, checkpoint.status)
+        in {("planning", "safe"), ("needs_human", "blocked"), ("stopped", "safe")}
+        and all(ref in checkpoint.evidence_refs for ref in PLANNING_PUBLICATION_REFS)
+    ):
+        return checkpoint.planning_proposal_digest
+    return None
+
+
+def read_bound_planning_proposal(run_dir: Path, digest: str) -> PlanningProposal:
+    try:
+        payload = json.loads((run_dir / PLANNING_PROPOSAL_ARTIFACT).read_bytes())
+    except (OSError, ValueError) as exc:
+        raise ValueError("Planning Proposal 无法读取") from exc
+    if not isinstance(payload, dict) or canonical_digest(payload) != digest:
+        raise ValueError("Planning Proposal 内容摘要不一致")
+    return PlanningProposal.model_validate(payload)
+
+
 def validate_published_planning_proposal(
     run_dir: Path,
     repo: Path,
     state: AgentState,
     plan: AgentPlan,
     request: PlanningRequest,
-) -> PlanningProposal:
-    """确认已发布 Proposal、报告、Checkpoint 和 Plan 投影属于同一次发布。"""
+) -> tuple[PlanningProposal, AgentCheckpoint]:
+    """对照已发布的 Checkpoint 核对提案内容与展示报告。"""
 
+    if state.latest_checkpoint_id is None:
+        raise ValueError("Planning Proposal 缺少发布 Checkpoint")
+    checkpoint = load_agent_checkpoint(
+        run_dir / "checkpoints" / f"{state.latest_checkpoint_id}.json"
+    )
+    if checkpoint.planning_proposal_digest is None:
+        raise ValueError("已发布 Planning Proposal 缺少内容摘要")
+    expected_digest = planning_checkpoint_digest(state, checkpoint)
+    if expected_digest is None or request.task_id != state.task_id or plan.user_goal != request.user_goal:
+        raise ValueError("Planning Proposal 发布绑定不完整")
+    proposal = read_bound_planning_proposal(run_dir, expected_digest)
     try:
-        proposal = PlanningProposal.model_validate_json(
-            (run_dir / PLANNING_PROPOSAL_ARTIFACT).read_text(encoding="utf-8")
-        )
-        report = read_native_text_artifact(run_dir / PLANNING_REPORT_ARTIFACT)
-    except (OSError, ValueError) as exc:
-        raise ValueError("已发布 Planning Proposal 无法读取") from exc
+        report = (run_dir / PLANNING_REPORT_ARTIFACT).read_bytes().decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("已发布 Planning Proposal 报告无法读取") from exc
     validate_planning_proposal(
         repo,
         proposal,
@@ -319,28 +364,15 @@ def validate_published_planning_proposal(
         user_goal=request.user_goal,
         source_revision=request.source_revision,
     )
-    if report != render_planning_proposal(proposal):
-        raise ValueError("Planning Proposal 报告与结构化 Artifact 不一致")
-    if state.latest_checkpoint_id is None:
-        raise ValueError("Planning Proposal 缺少发布 Checkpoint")
-    checkpoint = load_agent_checkpoint(
-        run_dir / "checkpoints" / f"{state.latest_checkpoint_id}.json"
-    )
-    required_refs = {PLANNING_PROPOSAL_ARTIFACT, PLANNING_REPORT_ARTIFACT}
+    rendered = redact_text(render_planning_proposal(proposal))
+    # 兼容 Windows 写入对原有 CRLF 中 LF 的再次转换。
     if (
-        checkpoint.run_id != state.run_id
-        or checkpoint.checkpoint_id != state.latest_checkpoint_id
-        or (checkpoint.phase, checkpoint.status)
-        not in {
-            ("planning", "safe"),
-            ("needs_human", "blocked"),
-            ("stopped", "safe"),
-        }
-        or checkpoint.current_work_item != state.current_work_item
-        or checkpoint.workspace_fingerprint != state.workspace_fingerprint
-        or checkpoint.state_version + 1 != state.state_version
-        or not required_refs.issubset(checkpoint.evidence_refs)
-        or plan.observed_facts != [fact.statement for fact in proposal.observed_facts]
+        report.replace("\r\n", "\n") != rendered.replace("\r\n", "\n")
+        and report != rendered.replace("\n", "\r\n")
+    ):
+        raise ValueError("Planning Proposal 报告与结构化 Artifact 不一致")
+    if (
+        plan.observed_facts != [fact.statement for fact in proposal.observed_facts]
         or plan.hypotheses != proposal.hypotheses
         or plan.unresolved_decisions
         != [
@@ -349,7 +381,7 @@ def validate_published_planning_proposal(
         ]
     ):
         raise ValueError("Planning Proposal 发布绑定不完整")
-    return proposal
+    return proposal, checkpoint
 
 
 def render_planning_proposal(proposal: PlanningProposal) -> str:

@@ -127,6 +127,7 @@ def write_checkpoint(
     external_side_effects: Literal["none", "known", "unknown"] | None = None,
     allow_work_item_advance: bool = False,
     resume_source_checkpoint: str | None = None,
+    planning_proposal_digest: str | None = None,
 ) -> AgentCheckpoint:
     checkpoint_numbers = [
         int(path.stem.removeprefix("checkpoint-"))
@@ -161,6 +162,7 @@ def write_checkpoint(
         pending_actions=pending_actions,
         evidence_refs=evidence_refs or [],
         resume_source_checkpoint=resume_source_checkpoint,
+        planning_proposal_digest=planning_proposal_digest,
     )
     save_agent_checkpoint(
         run_dir / "checkpoints" / f"{checkpoint_id}.json",

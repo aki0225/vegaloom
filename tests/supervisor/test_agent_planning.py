@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from vega.agent_contract import canonical_digest
 from vega.agent_change_contract import (
     ChangeAuthorityEnvelope,
     ChangeSideEffectPolicy,
@@ -196,6 +197,8 @@ def test_planning_runner_publishes_proposal_without_starting_worker(
     )
     proposal = _proposal_for_run(started.run_dir)
     proposal.contract_proposal.non_goals = ["无关模块只读，不修改其代码"]
+    fake_secret = "sk-" + "synthetic-token-for-fixture"
+    proposal.hypotheses.append(f"测试值 {fake_secret}")
 
     result = PlanningProposalRunner(
         workspace,
@@ -207,7 +210,11 @@ def test_planning_runner_publishes_proposal_without_starting_worker(
     assert result.state.active_candidate_sha is None
     saved = PlanningProposal.model_validate_json((result.run_dir / "planning-proposal.json").read_bytes())
     assert saved.contract_proposal.non_goals == proposal.contract_proposal.non_goals
-    assert (result.run_dir / "planning-proposal.md").is_file()
+    raw = json.loads((result.run_dir / "planning-proposal.json").read_bytes())
+    assert raw["hypotheses"][-1] == "测试值 [REDACTED]"
+    checkpoint = result.run_dir / "checkpoints" / f"{result.state.latest_checkpoint_id}.json"
+    assert json.loads(checkpoint.read_bytes())["data"]["planning_proposal_digest"] == canonical_digest(raw)
+    assert fake_secret not in (result.run_dir / "planning-proposal.md").read_text(encoding="utf-8")
     assert not (result.run_dir / "change-contract.json").exists()
     status = SupervisorAgentRuntime(workspace).status(result.run_dir.name)
     assert "Planning Proposal 已生成" in status
@@ -265,9 +272,16 @@ def test_planning_runner_filters_only_out_of_range_source_locations(
     assert result.state.contract_revision is None
 
 
-@pytest.mark.parametrize("changed", ["report", "source_ref"])
+@pytest.mark.parametrize(("changed", "reason"), [
+    ("report", "报告与结构化 Artifact 不一致"),
+    ("source_ref", "内容摘要不一致"),
+    ("missing_json", "Planning Proposal 无法读取"),
+    ("legacy_checkpoint", "缺少内容摘要"),
+    ("missing_refs", "发布绑定不完整"),
+    ("wrong_checkpoint", ""),
+])
 def test_planning_runner_rejects_incomplete_published_proposal(
-    tmp_path: Path, changed: str,
+    tmp_path: Path, changed: str, reason: str,
 ) -> None:
     repo = _repo(tmp_path / "repo")
     workspace = tmp_path / "workspace"
@@ -277,23 +291,39 @@ def test_planning_runner_rejects_incomplete_published_proposal(
         goal="修复示例函数",
     )
     proposal = _proposal_for_run(started.run_dir)
-    runner = PlanningProposalRunner(
-        workspace,
-        runner=_StaticRunner(proposal.model_dump_json()),
-    )
+    execution = _CountingRunner(proposal.model_dump_json())
+    runner = PlanningProposalRunner(workspace, runner=execution)
     published = runner.run(started.run_dir.name, timeout_seconds=60)
     report = published.run_dir / "planning-proposal.md"
     if changed == "source_ref":
         proposal.observed_facts[0].refs[0].line_end = 99
         (published.run_dir / "planning-proposal.json").write_text(proposal.model_dump_json(), encoding="utf-8")
         report.write_text(render_planning_proposal(proposal), encoding="utf-8")
-    else:
+    elif changed == "report":
         report.write_text("损坏的报告\n", encoding="utf-8")
+    elif changed == "missing_json":
+        (published.run_dir / "planning-proposal.json").unlink()
+    else:
+        path = published.run_dir / "checkpoints" / f"{published.state.latest_checkpoint_id}.json"
+        envelope = json.loads(path.read_bytes())
+        if changed == "legacy_checkpoint":
+            envelope["data"].pop("planning_proposal_digest", None)
+        elif changed == "missing_refs":
+            envelope["data"]["evidence_refs"] = []
+        else:
+            envelope["data"]["run_id"] = "other-run"
+        envelope["digest"] = canonical_digest(envelope["data"])
+        path.write_text(json.dumps(envelope), encoding="utf-8")
 
+    if changed == "wrong_checkpoint":
+        with pytest.raises(ValueError, match="前序 Checkpoint 与当前 Agent State 不一致"):
+            runner.run(started.run_dir.name, timeout_seconds=60)
+        assert execution.calls == 1
+        return
     result = runner.run(started.run_dir.name, timeout_seconds=60)
 
+    assert execution.calls == 1
     assert result.state.phase == "needs_human"
-    reason = "行号越过文件范围" if changed == "source_ref" else "报告与结构化 Artifact 不一致"
     assert reason in SupervisorAgentRuntime(workspace).status(result.run_dir.name)
 
 
@@ -550,9 +580,11 @@ def test_planning_runner_exception_keeps_live_execution_bound(
         runner.close()
 
 
+@pytest.mark.parametrize("changed_json", [False, True], ids=["intact", "mismatched-json"])
 def test_planning_partial_publication_recovers_without_second_runner_turn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    changed_json: bool,
 ) -> None:
     import vega.agent_planning_publication as planning_publication_module
 
@@ -583,13 +615,25 @@ def test_planning_partial_publication_recovers_without_second_runner_turn(
     runtime = PlanningProposalRunner(workspace, runner=runner)
 
     interrupted = runtime.run(started.run_dir.name, timeout_seconds=60)
-    recovered = runtime.run(started.run_dir.name, timeout_seconds=60)
-
     assert interrupted.state.phase == "planning"
     assert interrupted.state.active_planning_execution_id is None
-    assert recovered.state.phase == "planning"
+    path = interrupted.run_dir / "planning-proposal.json"
+    payload = json.loads(path.read_bytes())
+    checkpoint = interrupted.run_dir / "checkpoints" / f"{interrupted.state.latest_checkpoint_id}.json"
+    assert json.loads(checkpoint.read_bytes())["data"]["planning_proposal_digest"] == canonical_digest(payload)
+    if changed_json:
+        payload["contract_proposal"]["acceptance"][0] = "示例函数返回 3"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+    recovered = runtime.run(started.run_dir.name, timeout_seconds=60)
+
     assert runner.calls == 1
-    assert (recovered.run_dir / "planning-proposal.md").is_file()
+    if changed_json:
+        assert recovered.state.phase == "needs_human"
+        assert "Planning Proposal 内容摘要不一致" in SupervisorAgentRuntime(workspace).status(started.run_dir.name)
+        assert not (recovered.run_dir / "planning-proposal.md").exists()
+    else:
+        assert recovered.state.phase == "planning"
+        assert (recovered.run_dir / "planning-proposal.md").is_file()
 
 
 def test_planning_committed_publication_repairs_status_without_second_runner_turn(
