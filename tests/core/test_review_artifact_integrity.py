@@ -719,6 +719,24 @@ def test_review_evidence_snapshot_matches_persisted_redacted_payload(
     assert "snapshot_metadata_invalid" not in context["evidence_issues"]
 
 
+def test_reflect_redacts_brief_but_review_verifies_original(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _init_changed_repo(repo)
+    brief_run = _make_brief_run(tmp_path)
+    brief = 'password="fixture-only"\n'
+    (brief_run / "agent-brief.md").write_text(brief, encoding="utf-8")
+
+    reflect_run = ReflectRuntime(tmp_path).run(repo, source_run=brief_run.name)
+    evidence = _read_json(reflect_run / "review-evidence.json")
+    assert evidence["source_brief_sha256"] == _sha256_text('password="[REDACTED]"\n')
+
+    runner = RecordingRunner()
+    review_run = ReviewRuntime(tmp_path, runner=runner).run(repo, reflect_run.name)
+    context = _read_json(review_run / "review-context.json")
+    assert "source_brief_hash_mismatch" in context["evidence_issues"]
+    assert runner.prompts == []
+
+
 def test_reflect_rejects_source_brief_without_state(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     _init_changed_repo(repo)

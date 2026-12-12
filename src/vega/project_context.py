@@ -5,6 +5,7 @@ from pathlib import Path
 from .models import ProjectKnowledge, ProjectProfile
 from .project_config import load_project_config, render_project_config_summary
 from .project_knowledge import (
+    _agents_rule_lines,
     load_project_knowledge,
     validate_project_knowledge_source,
 )
@@ -137,19 +138,7 @@ def render_project_context(
 
     lines.extend(["", "## 当前适用的 AGENTS.md 规则", ""])
     if knowledge.agents_instructions:
-        for item in knowledge.agents_instructions:
-            lines.extend(
-                [
-                    f"### {item.path}",
-                    "",
-                    f"- 作用域：`{item.scope}`",
-                    "",
-                    "```md",
-                    item.content.strip(),
-                    "```",
-                    "",
-                ]
-            )
+        lines.extend(_agents_rule_lines(knowledge))
     else:
         lines.extend(["- 当前阶段尚未确定可装载的目录规则。", ""])
 
