@@ -6,7 +6,8 @@ from pathlib import Path, PurePosixPath
 
 from pydantic import ValidationError
 
-from .agent_candidate_evidence import candidate_scope_expectation
+from .agent_candidate_evidence import CandidateScopeExpectation, candidate_scope_expectation
+from .agent_core_recheck import completed_change_core_current
 from .agent_contract import (
     AgentObservation,
     AgentPlan,
@@ -37,6 +38,7 @@ def build_supervisor_evidence(
     state: AgentState,
     observation: AgentObservation | None,
     plan: AgentPlan,
+    *, live_head: str | None = None,
 ) -> list[SupervisorEvidenceItem]:
     """只从可信 Observation 引用的摘要生成状态卡证据。
 
@@ -53,34 +55,22 @@ def build_supervisor_evidence(
     if observation.authority == "external_claim":
         return _unverified_items("Observation 不是受信机器对账结果")
 
-    child_payload, child_issue = _load_child_summary(
-        run_dir,
-        state,
-        observation,
-    )
-    worker_item = _worker_evidence(
-        run_dir,
-        observation,
-        child_payload,
-        child_issue,
-    )
+    child_payload, child_issue = _load_child_summary(run_dir, state, observation)
+    worker_item = _worker_evidence(run_dir, observation, child_payload, child_issue)
+    candidate, candidate_issue = candidate_scope_expectation(run_dir, state, observation)
     scope_items = [
-        _scope_evidence(
-            run_dir,
-            state,
-            plan,
-            observation,
-            child_payload,
-            stage,
-        )
+        _scope_evidence(run_dir, plan, observation, child_payload, stage, candidate, candidate_issue)
         for stage in _STAGES
     ]
-    core_item = _core_evidence(
-        run_dir,
-        observation,
-        child_payload,
-        child_issue,
-    )
+    live_change = None
+    if live_head is not None and all(item.status == "passed" for item in [worker_item, *scope_items]):
+        bound_sha = candidate.post_core_head
+        if child_payload and child_payload.get("operation_kind") == "verification_retry":
+            bound_sha = child_payload.get("candidate_sha")
+        if not live_head or live_head != state.accepted_checkpoint_sha or bound_sha != live_head:
+            return [worker_item, *scope_items, _item("核心完成", "stale", "已接受的 Candidate 绑定不一致")]
+        live_change = state, plan
+    core_item = _core_evidence(run_dir, observation, child_payload, child_issue, live_change)
     return [worker_item, *scope_items, core_item]
 
 
@@ -273,11 +263,12 @@ def _bound_worker_evidence(
 
 def _scope_evidence(
     run_dir: Path,
-    state: AgentState,
     plan: AgentPlan,
     observation: AgentObservation,
     child_payload: dict[str, object] | None,
     stage: str,
+    candidate_scope: CandidateScopeExpectation,
+    candidate_issue: str | None,
 ) -> SupervisorEvidenceItem:
     labels = (
         {
@@ -334,11 +325,6 @@ def _scope_evidence(
         allowed_paths=list(work_item.allowed_paths),
         forbidden_paths=forbidden_paths,
     )
-    candidate_scope, candidate_issue = candidate_scope_expectation(
-        run_dir,
-        state,
-        observation,
-    )
     if candidate_issue is not None:
         return _item(label, "stale", candidate_issue)
     expected_head = (
@@ -385,6 +371,7 @@ def _core_evidence(
     observation: AgentObservation,
     child_payload: dict[str, object] | None,
     issue: str | None,
+    live_change: tuple[AgentState, AgentPlan] | None,
 ) -> SupervisorEvidenceItem:
     if issue is not None or child_payload is None:
         return _item("核心完成", "unverified", issue or "没有可验证的 Core 摘要")
@@ -437,6 +424,10 @@ def _core_evidence(
             "stale",
             "child Finish 身份、验证或完整性证据不满足采用条件",
         )
+    if live_change and not completed_change_core_current(
+        run_dir, *live_change, observation, child_dir, finish, child_payload.get("retry_reason"),
+    ):
+        return _item("核心完成", "stale", "当前 Core 或最终集成审查证据缺失、损坏或已过期")
     return _item(
         "核心完成",
         "passed",
