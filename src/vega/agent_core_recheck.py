@@ -124,7 +124,7 @@ def completed_change_core_current(
 ) -> bool:
     """只读复核实时提交建议，不采用新的 Core 结论或补做审查。"""
     from .agent_change_control import (
-        requires_final_integration_review, retry_integration_attempts, worker_attempts_used,
+        requires_final_integration_review, worker_attempts_used,
     )
     from .agent_change_run import load_change_run_context
     from .agent_persistence import read_agent_trace
@@ -148,11 +148,8 @@ def completed_change_core_current(
         attempts = worker_attempts_used(read_agent_trace(run_dir / "trace.jsonl"), state.current_work_item)
         if not attempts:
             return False
-        if retry_reason in ("verification_failure", "reviewer_timeout"):
-            # 恢复时使用追加本轮验证前的 iteration。补验与只读重算沿用原 Worker 计数。
-            attempts = retry_integration_attempts(
-                retry_reason, child.current_iteration - 1, run_dir, state, plan,
-            )
+        if retry_reason == "verification_failure":
+            attempts = 2
         if (requires_final_integration_review(context, attempt_number=attempts)
                 or any(ref.startswith("integration-reviews/") for ref in observation.evidence_refs)):
             require_existing_integration_review(run_dir, observation, accepted)
