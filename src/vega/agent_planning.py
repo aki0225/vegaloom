@@ -150,7 +150,7 @@ class PlanningProposal(StrictAgentModel):
         description="初始 Proposal 固定为 1；Planning attempt 不是 Proposal revision",
     )
     user_goal: PlanningGoal = Field(
-        description="逐字填写提示中的 user_goal 身份值；长目标只填写绑定值"
+        description="固定填写提示中的 sha256: 目标绑定值"
     )
     source_revision: GitOidText
     observed_facts: list[PlanningObservedFact] = Field(min_length=1, max_length=64)
@@ -193,11 +193,11 @@ def parse_planning_proposal_output(
     payload = json.loads(output)
     if not isinstance(payload, dict):
         return PlanningProposal.model_validate(payload), 0
-    binding = planning_goal_binding(request.user_goal) if request is not None else None
-    if binding is not None and request is not None:
-        if payload.get("user_goal") not in (binding, request.user_goal):
+    if request is not None:
+        goal = request.user_goal
+        if payload.get("user_goal") not in (planning_goal_binding(goal), goal):
             raise ValueError("Planning Proposal 的用户原始目标绑定不一致")
-        payload["user_goal"] = request.user_goal
+        payload["user_goal"] = goal
     raw_facts = payload.get("observed_facts")
     if not isinstance(raw_facts, list):
         return PlanningProposal.model_validate(payload), 0
@@ -235,9 +235,7 @@ class PlanningRequest(StrictAgentModel):
     project_context_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-def planning_goal_binding(user_goal: str) -> str | None:
-    if len(user_goal) <= _PLANNING_TEXT_MAX_CHARS:
-        return None
+def planning_goal_binding(user_goal: str) -> str:
     return "sha256:" + hashlib.sha256(user_goal.encode("utf-8")).hexdigest()
 
 

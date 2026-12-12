@@ -85,13 +85,6 @@ def build_planning_prompt(
     """构建只读调查指令；结构化输出由 Runner 的 output schema 约束。"""
 
     binding = planning_goal_binding(user_goal)
-    identity_instruction = (
-        "- task_id、user_goal 和 source_revision 是任务身份字段，必须逐字复制"
-        "本指令给出的值；目标摘要只能写入 contract_proposal.goal。"
-        if binding is None else
-        "- 逐字复制 task_id 和 source_revision。"
-        f"user_goal 固定填写 `{binding}`，上方完整目标用于调查，目标摘要只写入 contract_proposal.goal。"
-    )
     return redact_text(
         "\n".join(
             [
@@ -110,7 +103,8 @@ def build_planning_prompt(
                 "和候选路径各级目录规则。优先精确检索和必要片段，避免重复调查，足够编译合同即停止。"
                 "复现、跑测试、验证假设和实现细节留到执行期。",
                 "- 本轮不修改文件、Git index、分支或提交，不执行部署、外部写入或数据库写操作。",
-                identity_instruction,
+                "- 逐字复制 task_id 和 source_revision。"
+                f"user_goal 固定填写 `{binding}`，上方完整目标用于调查，目标摘要只写入 contract_proposal.goal。",
                 "- proposal_revision 固定填 1，重试也一样。",
                 "- 只记录支撑合同的已确认事实，每条附必要来源，优先精确的文件或符号引用。"
                 "行号须在固定 revision 核实，否则 line_start、line_end 填 null。"
