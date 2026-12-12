@@ -18,8 +18,7 @@ from .agent_planning import (
     PlanningProposal,
     PlanningRequest,
     build_planning_prompt,
-    parse_planning_proposal_output,
-    validate_planning_proposal,
+    parse_bound_planning_proposal,
 )
 from .agent_planning_execution import (
     PreparedPlanningTurn,
@@ -307,14 +306,7 @@ class PlanningProposalRunner:
                 evidence_refs=evidence_refs,
             )
         try:
-            proposal = _parse_planning_output(result.output, self._event)
-            validate_planning_proposal(
-                prepared.repo,
-                proposal,
-                task_id=request.task_id,
-                user_goal=request.user_goal,
-                source_revision=request.source_revision,
-            )
+            proposal = parse_bound_planning_proposal(result.output, prepared.repo, request, self._event)
         except (ValidationError, ValueError) as exc:
             return self._fail_retryable(
                 run_dir,
@@ -458,19 +450,6 @@ def _load_planning_request(
     if request.task_id != state.task_id:
         raise ValueError("Planning Request 与 Agent State 身份不一致")
     return request
-
-
-def _parse_planning_output(
-    output: str,
-    report: Callable[[str], None],
-) -> PlanningProposal:
-    proposal, dropped_refs = parse_planning_proposal_output(output)
-    if dropped_refs:
-        report(
-            "Planning Proposal 已忽略 "
-            f"{dropped_refs} 条无法验证的来源引用"
-        )
-    return proposal
 
 
 def _planning_prompt(
