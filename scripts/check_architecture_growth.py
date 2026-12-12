@@ -268,19 +268,40 @@ def _is_module_or_child(module: str, root: str) -> bool:
     return module == root or module.startswith(f"{root}.")
 
 
-def _core_import_issues(repo_root: Path) -> list[str]:
+def _long_body_key(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
+    if node.end_lineno - node.lineno + 1 < 8:
+        return None
+    body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
+    if not body or body[-1].end_lineno - body[0].lineno + 1 < 6:
+        return None
+    return ast.dump(ast.Module(body=body, type_ignores=[]))
+
+
+def _core_module_issues(repo_root: Path) -> list[str]:
     issues: list[str] = []
+    first_body: dict[str, tuple[str, int]] = {}
     source_dir = repo_root / SOURCE_ROOT
     for path in sorted(source_dir.rglob("*.py")):
         relative_path = path.relative_to(repo_root).as_posix()
         if relative_path.startswith("src/vega/experimental/"):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative_path)
         parents: dict[ast.AST, ast.AST] = {}
         for node in ast.walk(tree):
             for child in ast.iter_child_nodes(node):
                 parents[child] = node
         for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                key = _long_body_key(node)
+                if key is None:
+                    continue
+                location = (relative_path, node.lineno)
+                first_path, first_line = first_body.setdefault(key, location)
+                if first_path != relative_path:
+                    issues.append(
+                        f"跨文件重复函数体：{first_path}:{first_line} 与 {relative_path}:{node.lineno}"
+                    )
+                continue
             if not isinstance(node, (ast.Import, ast.ImportFrom)):
                 continue
             if not _experimental_import(node):
@@ -334,7 +355,7 @@ def check_architecture_growth(repo_root: Path, base_ref: str) -> list[str]:
     renames = _rename_map(repo_root, base_ref)
     issues = _complexity_issues(base_complexity, current_complexity, renames)
     issues.extend(_module_size_issues(base_sizes, current_sizes, renames))
-    issues.extend(_core_import_issues(repo_root))
+    issues.extend(_core_module_issues(repo_root))
     issues.extend(_removed_internal_module_issues(repo_root))
     if not issues:
         print(
@@ -362,7 +383,7 @@ def main() -> int:
 
     try:
         issues = check_architecture_growth(args.repo_root, args.base_ref)
-    except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError) as exc:
+    except (OSError, RuntimeError, subprocess.CalledProcessError, SyntaxError, ValueError) as exc:
         print(f"架构增长门禁无法完成：{exc}")
         return 2
     if issues:
