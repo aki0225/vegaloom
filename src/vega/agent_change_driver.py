@@ -5,10 +5,8 @@ from pathlib import Path
 from typing import Literal
 
 from .agent_change_execution import ProviderOperationBoundary, ensure_change_provider_ready
-from .agent_change_execution import run_provider_operation, run_change_worker
-from .agent_change_execution import change_phase_step_limit
-from .agent_change_task_card import confirm_task_card_selection
-from .agent_change_task_card import select_unique_task_card
+from .agent_change_execution import change_phase_step_limit, run_provider_operation, run_change_worker
+from .agent_change_task_card import confirm_task_card_selection, select_unique_task_card
 from .agent_change_presentation import (
     task_card_attention,
     ChangeDriverResult,
@@ -222,6 +220,7 @@ class AgentChangeDriver:
         completed = explanation.phase == "completed" and explanation.outcome == "completed"
         return ChangeDriverResult(
             run=current,
+            effective_phase=explanation.phase,
             outcome="completed" if completed else "attention_required",
             reason_code="workflow.completed" if completed else explanation.reason_code,
             message=redact_change_message(explanation.reason),
@@ -466,12 +465,14 @@ class AgentChangeDriver:
         message: str,
         safe_actions: tuple[str, ...] = (),
     ) -> ChangeDriverResult:
+        explanation = explain_selected_run(run) if run is not None else None
         return ChangeDriverResult(
             run=run,
+            effective_phase=explanation.phase if explanation else None,
             outcome="attention_required",
             reason_code=reason_code,
             message=redact_change_message(message),
-            safe_actions=tuple(explain_selected_run(run).safe_actions) if run is not None else safe_actions,
+            safe_actions=tuple(explanation.safe_actions) if explanation else safe_actions,
         )
 
     def _reconcile_planning(self, current: AgentRun, provider: AgentProvider) -> ChangeDriverResult:

@@ -160,20 +160,23 @@ def _change_error_payload(target: AgentCliRun | None, exc: Exception) -> dict[st
     """只投影已解析 Run 的当前拒绝，不把异常写回状态或猜测其他 Run。"""
     payload: dict[str, object] = {
         "schema_version": 1, "run_id": target.run_dir.name if target else None,
-        "phase": None, "outcome": "error", "reason_code": "change.request_failed",
+        "phase": None, "effective_phase": None, "recorded_phase": None,
+        "outcome": "error", "reason_code": "change.request_failed",
         "message": redact_change_message(str(exc)),
         "safe_actions": ["status.view", "human.review"] if target else [],
     }
     if target is not None:
         try:
-            explanation = build_agent_cli_snapshot(target).explanation
+            snapshot = build_agent_cli_snapshot(target)
+            explanation = snapshot.explanation
             if explanation is not None:
                 payload["current_state"] = {
                     "phase": explanation.phase, "reason_code": explanation.reason_code,
                     "message": redact_change_message(explanation.reason),
                     "safe_actions": explanation.safe_actions,
                 }
-                payload["phase"] = explanation.phase
+                payload["phase"] = payload["effective_phase"] = explanation.phase
+                payload["recorded_phase"] = snapshot.status["recorded_phase"]
         except (OSError, RuntimeError, ValueError):
             pass  # 状态证据无法读取时保留原拒绝，不给出继续执行的建议。
     return payload

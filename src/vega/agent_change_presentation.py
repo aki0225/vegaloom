@@ -7,7 +7,7 @@ from typing import Literal
 from .agent_change_task_card import TaskCardSelection
 from .agent_change_contract import ExecutionWorkItem
 from .agent_change_run import load_change_run_context
-from .agent_contract import canonical_digest
+from .agent_contract import AgentPhase, canonical_digest
 from .agent_run import AgentRun
 from .agent_runtime_support import load_agent_bundle
 from .redaction import redact_text
@@ -38,6 +38,7 @@ class ChangeDriverResult:
     reason_code: str
     message: str
     safe_actions: tuple[str, ...] = ()
+    effective_phase: AgentPhase | None = None
 
     @property
     def exit_code(self) -> int:
@@ -47,7 +48,9 @@ class ChangeDriverResult:
         return {
             "schema_version": 1,
             "run_id": self.run.run_dir.name if self.run is not None else None,
-            "phase": self.run.state.phase if self.run is not None else None,
+            "phase": self.effective_phase,
+            "effective_phase": self.effective_phase,
+            "recorded_phase": self.run.state.phase if self.run is not None else None,
             "outcome": self.outcome,
             "reason_code": self.reason_code,
             "message": self.message,
