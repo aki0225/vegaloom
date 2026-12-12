@@ -231,6 +231,7 @@ def watch(
     except (FileNotFoundError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     cursor = ProgressCursor()
+    pause_deadline = None
     first = True
     while True:
         was_first = first
@@ -267,14 +268,26 @@ def watch(
             elif new_items:
                 typer.echo(render_progress_items(new_items, limit=len(new_items)))
         first = False
-        is_terminal = status_value not in {"created", "running"}
+        delay = interval
+        if (
+            follow and payload["kind"] == "agent" and status_value == "paused"
+            and step_value in {"awaiting_approval", "ready"}
+        ):
+            # 有界批准可能连续经过两个暂停阶段，共用短确认窗口，避免提前退出。
+            now = time.monotonic()
+            pause_deadline = pause_deadline or now + 2.0
+            delay = min(0.25, pause_deadline - now)
+            is_terminal = delay <= 0
+        else:
+            pause_deadline = None
+            is_terminal = status_value not in {"created", "running"}
         if follow and not json_output and not was_first and is_terminal:
             typer.echo(
                 f"run={run_id_value} status={status_value} step={step_value}"
             )
         if not follow or is_terminal:
             return
-        time.sleep(interval)
+        time.sleep(delay)
 
 
 @adapters_app.command("init")
