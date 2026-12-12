@@ -339,8 +339,7 @@ class SupervisorAgentVerificationRetry:
             observation = reuse_core_integration_review(prepared, observation)
         elif observation.all_work_items_completed:
             attempt_number = retry_integration_attempts(
-                prepared.retry_reason, prepared.child_state.current_iteration,
-                prepared.run_dir, bound.state, prepared.plan,
+                prepared.retry_reason, prepared.run_dir, bound.state, prepared.plan,
             )
             observation = provider_preparation.review_final_candidate(
                 self.workspace,

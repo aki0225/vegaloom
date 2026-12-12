@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from datetime import datetime
 from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
 
 import vega.agent_reviewer_timeout_retry as reviewer_timeout_retry
-from vega.agent_change_control import change_budget_snapshot
+from vega.agent_change_control import change_budget_snapshot, retry_integration_attempts
 from vega.agent_change_contract import (
     ChangeAuthorityEnvelope,
     ChangeContract,
@@ -30,7 +31,7 @@ from vega.agent_routing import decide_next_action
 from vega.agent_runtime import SupervisorAgentRuntime
 from vega.claude_code_runner import ClaudeCodeRunner
 from vega.codex_app_server_runner import CodexAppServerRunner
-from vega.execution_control import ExecutionController, RunnerExecutionContext
+from vega.execution_control import ExecutionController, RunnerExecutionContext, find_execution_records
 from vega.finish_runtime import FinishRuntime
 from vega.loop_runtime import LoopAutomationRuntime
 from vega.project_config import ProjectConfig
@@ -76,11 +77,11 @@ class _Worker:
         timeout_seconds: int,
         execution_context: RunnerExecutionContext | None = None,
     ) -> RunnerResult:
-        del prompt, timeout_seconds
+        del prompt
         assert sandbox == "workspace-write"
         assert execution_context is not None
         controller = ExecutionController(execution_context)
-        controller.prepare(["fake-worker"], 60)
+        controller.prepare(["fake-worker"], timeout_seconds)
         target = repo_path / (self.second_target if self.calls else "src/one.py")
         self.calls += 1
         target.write_text(
@@ -109,7 +110,8 @@ class _Reviewer:
         self.outcomes = outcomes
         self.calls = 0
         self.prompts: list[str] = []
-        self.findings: list[dict[str, str]] = []
+        self.findings: list[dict[str, str | int]] = []
+        self.timeouts: list[int] = []
 
     def run(
         self,
@@ -121,16 +123,20 @@ class _Reviewer:
         execution_context: RunnerExecutionContext | None = None,
     ) -> RunnerResult:
         self.prompts.append(prompt)
-        del repo_path, timeout_seconds
+        self.timeouts.append(timeout_seconds)
+        del repo_path
         assert sandbox == "read-only"
         assert execution_context is not None
         outcome = self.outcomes[min(self.calls, len(self.outcomes) - 1)]
         self.calls += 1
         reason = outcome if outcome in {"acceptance_missing", "legacy"} else None
-        if reason is not None:
+        verdict = "needs_human" if reason else "approve"
+        if outcome == "request_changes":
+            verdict = "request_changes"
+        if reason is not None or outcome == "request_changes":
             outcome = "success"
         controller = ExecutionController(execution_context)
-        controller.prepare(["fake-reviewer"], 60)
+        controller.prepare(["fake-reviewer"], timeout_seconds)
         controller.finish(
             outcome,
             reason=None if outcome == "success" else f"模拟 {outcome}",
@@ -148,10 +154,10 @@ class _Reviewer:
             status="success",
             output=json.dumps(
                 {
-                    "verdict": "needs_human" if reason else "approve",
+                    "verdict": verdict,
                     **({"needs_human_reason": "acceptance_missing"} if reason == "acceptance_missing" else {}),
                     "summary": "当前 Candidate 未发现阻断问题",
-                    "findings": self.findings if reason == "acceptance_missing" else [],
+                    "findings": self.findings if verdict != "approve" else [],
                     "reviewed_files": reviewed_files,
                     "checked_items": ["scope", "tests"],
                 },
@@ -159,6 +165,58 @@ class _Reviewer:
             ),
             command=["fake-reviewer"],
         )
+
+
+def test_change_timeout_reaches_repair_retry_and_integration_review(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    import vega.agent_change_driver as driver
+    import vega.agent_provider_adapter as adapter
+    import vega.agent_provider_factory as provider_factory
+    from vega.cli_entrypoint import app
+
+    workspace, approved = _approved_change(tmp_path)
+    assert retry_integration_attempts("reviewer_timeout", approved.run_dir, approved.state, approved.plan) == 2
+    worker = _Worker()
+    reviewer = _Reviewer(["request_changes", "timed_out", "success", "success"])
+    reviewer.findings = [{
+        "severity": "major", "file": "src/one.py", "line": 1,
+        "title": "修正返回值", "evidence": "当前修改未达到预期值",
+    }]
+
+    class FixtureReviewer:
+        def __new__(cls, *args, **kwargs):
+            return reviewer
+
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(driver, "ensure_change_provider_ready", lambda _: None)
+    monkeypatch.setattr(adapter, "worker_runner", lambda *a, **kw: worker)
+    monkeypatch.setattr(provider_factory, "CodexAppServerRunner", FixtureReviewer)
+
+    result = CliRunner().invoke(app, [
+        "change", "--run", approved.run_dir.name, "--worker-permissions", "ask", "--timeout", "123", "--json",
+    ])
+    assert result.exit_code == 0, result.output
+    assert worker.calls == 2
+    assert reviewer.timeouts == [123, 123, 123, 123]
+    assert reviewer.prompts[-1].startswith("# Vega 最终集成审查")
+    assert all(prompt.startswith("# 任务：隔离代码审查") for prompt in reviewer.prompts[:-1])
+    [integration] = (approved.run_dir / "integration-reviews").glob("*.json")
+    assert json.loads(integration.read_bytes())["status"] == "approve"
+    status = CliRunner().invoke(app, ["status", "--run", approved.run_dir.name, "--json"])
+    assert status.exit_code == 0, status.output
+    assert json.loads(status.output)["commit_recommended"] is True
+    deadlines: dict[str, list[float]] = {}
+    for run_dir in (workspace / "runs").iterdir():
+        for record in find_execution_records(run_dir):
+            lease = record.lease
+            seconds = (
+                datetime.fromisoformat(lease.deadline) - datetime.fromisoformat(lease.started_at)
+            ).total_seconds()
+            deadlines.setdefault(lease.step, []).append(seconds)
+    assert deadlines["reviewer"] == [123, 123, 123, 123]
+    assert deadlines["worker"] == [123, 123]
+    assert deadlines["verification"] == [55, 55, 55]
 
 
 @pytest.mark.parametrize(
@@ -199,10 +257,10 @@ def test_timeout_retries_once(
     assert result.state.phase == "completed"
     assert result.state.terminal_status == "ready_to_commit"
     assert worker.calls == work_item_count + int(first_failure)
-    if first_failure:
-        assert reviewer.calls >= 3
-    else:
-        assert reviewer.calls == (2 if work_item_count == 1 else 4)
+    needs_integration = work_item_count == 2 or first_failure
+    assert reviewer.calls == (4 if needs_integration else 2)
+    integration_reviews = list((result.run_dir / "integration-reviews").glob("*.json"))
+    assert len(integration_reviews) == int(needs_integration)
     assert all(item.status == "completed" for item in result.plan.work_items)
     trace = read_agent_trace(result.run_dir / "trace.jsonl")
     retry_events = [
@@ -223,7 +281,7 @@ def test_timeout_retries_once(
         assert len(dispatches) == 2
         assert operation["child_run"] == dispatches[-1]["child_run"]
         assert operation["source_operation_id"] == dispatches[-1]["operation_id"]
-        integration, = (result.run_dir / "integration-reviews").glob("*.json")
+        [integration] = integration_reviews
         review = json.loads(integration.read_text(encoding="utf-8"))
         assert review["status"] == "approve"
         assert review["candidate_sha"] == operation["candidate_sha"] == result.state.accepted_checkpoint_sha
@@ -303,13 +361,14 @@ def test_run_attempt_recovers_timeout_without_starting_next_worker(tmp_path: Pat
     reviewer = _Reviewer(["timed_out", "success"])
     adapter = SupervisorAgentProviderAdapter(
         workspace, worker_runner=worker,
-        loop_runtime=LoopAutomationRuntime(workspace, reviewer_runner=reviewer),
+        loop_runtime=LoopAutomationRuntime(workspace, reviewer_runner=reviewer, timeout_seconds=73),
         finish_runtime=FinishRuntime(workspace),
     )
     result = adapter.run_attempt(approved.run_dir.name, timeout_seconds=60)
     assert result.state.phase == "ready" and result.state.current_work_item == "WI-02"
     assert [item.status for item in result.plan.work_items] == ["completed", "pending"]
     assert worker.calls == 1 and reviewer.calls == 2
+    assert reviewer.timeouts == [73, 73]
     trace = read_agent_trace(result.run_dir / "trace.jsonl")
     assert sum(row["event"] == "worker_dispatch_committed" for row in trace) == 1
     assert sum(row["event"] == "verification_retry_committed" for row in trace) == 1
@@ -517,6 +576,7 @@ def _repo(path: Path) -> Path:
                 "  commands:",
                 "    - python -m compileall -q src",
                 "  max_commands: 2",
+                "  timeout_seconds: 55",
             ]
         )
         + "\n",

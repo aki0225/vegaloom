@@ -14,6 +14,7 @@ from .agent_provider_adapter import SupervisorAgentProviderAdapter
 from .agent_recovery import SupervisorAgentRecovery
 from .agent_run import AgentRun
 from .agent_runtime_support import load_agent_bundle, load_agent_bundle_with_context
+from .loop_runtime import LoopAutomationRuntime
 from .provider_session import close_pending_interactions
 from .project_config_provider import provider_cli_available
 from .run_utils import resolve_run_dir
@@ -59,6 +60,9 @@ def run_change_worker(
     """把 Worker 调用接到既有进程交互边界；权限只读取 Run 已绑定选择。"""
     adapter = SupervisorAgentProviderAdapter(
         workspace, provider=provider, persistent_sessions=persistent_sessions,
+        loop_runtime=LoopAutomationRuntime(
+            workspace.resolve(), timeout_seconds=timeout_seconds, progress_reporter=progress_reporter,
+        ),
         progress_reporter=progress_reporter, event_reporter=event_reporter,
     )
     return run_provider_operation(

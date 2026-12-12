@@ -75,13 +75,13 @@ def requires_final_integration_review(
 
 
 def retry_integration_attempts(
-    retry_reason: str, iteration: int, run_dir: Path, state: AgentState, plan: AgentPlan,
+    retry_reason: str, run_dir: Path, state: AgentState, plan: AgentPlan,
 ) -> int:
-    """补验不新增 Writer；无法取得正计数时保留集成审查。"""
+    """补验及审查超时恢复不新增 Writer；无法取得正计数时保留集成审查。"""
     from .agent_repository_binding import load_run_metadata
 
-    if retry_reason != "acceptance_supplement":
-        return iteration if retry_reason == "reviewer_timeout" else 2
+    if retry_reason not in {"acceptance_supplement", "reviewer_timeout"}:
+        return 2
     context = load_change_run_context(run_dir, state, plan, load_run_metadata(run_dir))
     if context is None:
         return 2

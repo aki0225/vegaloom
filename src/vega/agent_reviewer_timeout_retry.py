@@ -80,6 +80,8 @@ class ReviewerTimeoutRetrySource:
 def auto_retry_reviewer_timeout(
     adapter: SupervisorAgentProviderAdapter,
     result: AgentRun,
+    *,
+    timeout_seconds: int,
 ) -> AgentRun:
     """让既有恢复 Runtime 在持锁状态下判断并执行一次 Reviewer 重试。"""
 
@@ -100,6 +102,7 @@ def auto_retry_reviewer_timeout(
         event_reporter=adapter.event_reporter,
         provider=adapter.provider,
         persistent_sessions=adapter.persistent_sessions,
+        timeout_seconds=timeout_seconds,
     ).run_reviewer_timeout_if_eligible(result.run_dir.name)
     return retried or result
 

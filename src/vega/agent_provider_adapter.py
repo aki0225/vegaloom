@@ -121,7 +121,7 @@ class SupervisorAgentProviderAdapter:
     def run_attempt(self, run: str, *, timeout_seconds: int = 900) -> AgentRun:
         """执行一次 Worker 及其门禁恢复；后续 next/repair 由调用方调度。"""
         result = self._run_once(run, timeout_seconds=timeout_seconds)
-        return auto_retry_reviewer_timeout(self, result)
+        return auto_retry_reviewer_timeout(self, result, timeout_seconds=timeout_seconds)
 
     def _run_once(
         self,
