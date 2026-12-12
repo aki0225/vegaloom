@@ -21,6 +21,7 @@ from .agent_change_contract import (
 from .agent_contract import AgentPlan, AgentState, GitOidText, StrictAgentModel
 from .agent_persistence import load_agent_checkpoint
 from .git_read import run_git_bytes
+from .loop_artifact_io import read_native_text_artifact
 from .redaction import assert_not_sensitive_path, redact_text
 from .scope_path_matching import path_matches_pattern
 
@@ -255,7 +256,7 @@ def validate_published_planning_proposal(
         proposal = PlanningProposal.model_validate_json(
             (run_dir / PLANNING_PROPOSAL_ARTIFACT).read_text(encoding="utf-8")
         )
-        report = (run_dir / PLANNING_REPORT_ARTIFACT).read_text(encoding="utf-8")
+        report = read_native_text_artifact(run_dir / PLANNING_REPORT_ARTIFACT)
     except (OSError, ValueError) as exc:
         raise ValueError("已发布 Planning Proposal 无法读取") from exc
     validate_planning_proposal(

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -24,9 +26,11 @@ from vega.agent_planning import (
     PlanningObservedFact,
     PlanningProposal,
     PlanningSourceRef,
+    render_planning_proposal,
 )
 from vega.agent_planning_runtime import PlanningProposalRunner
-from vega.agent_runtime_support import load_agent_bundle
+from vega.agent_provider_preparation import read_task_brief
+from vega.agent_runtime_support import load_agent_bundle, validate_dispatch_artifacts
 from vega.agent_runtime import SupervisorAgentRuntime
 from vega.agent_task_card import load_task_card
 from vega.approval_policy_config import BoundedApprovalConfig
@@ -49,14 +53,18 @@ def test_contract_compiler_enters_existing_approval_flow(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     runtime = SupervisorAgentRuntime(workspace)
-    started = runtime.start_planning(repo, goal="修复示例函数")
+    goal = "修复示例函数\r\n保留接口\n补充验证"
+    started = runtime.start_planning(repo, goal=goal)
     proposal = _proposal_for_run(started.run_dir)
-    proposal.contract_proposal.goal = "让示例函数返回 2"
+    assert proposal.user_goal == goal
+    proposal.contract_proposal.goal = "让示例函数返回 2\r\n保持接口\n验证结果"
     published = PlanningProposalRunner(
         workspace,
         runner=_StaticRunner(proposal.model_dump_json()),
     ).run(started.run_dir.name, timeout_seconds=60)
 
+    report = (published.run_dir / "planning-proposal.md").read_bytes()
+    assert report == render_planning_proposal(proposal).replace("\n", os.linesep).encode("utf-8")
     monkeypatch.chdir(workspace)
     monkeypatch.setattr(
         "vega.agent_change_driver.ensure_change_provider_ready",
@@ -106,6 +114,48 @@ def test_contract_compiler_enters_existing_approval_flow(
     assert approved.state.phase == "ready"
     assert approved.state.approved_contract_digest is not None
     assert run_status_payload(workspace, run_dir.name)["agent_phase"] == "ready"
+
+    validate_dispatch_artifacts(run_dir, approved.state, approved.plan)
+    assert proposal.contract_proposal.goal in read_task_brief(run_dir)
+    brief = run_dir / "task-brief.md"
+    brief.write_bytes(brief.read_bytes().replace(b"\n", b"\r\n", 1))
+    with pytest.raises(ValueError, match="Task Brief 与当前 Plan"):
+        validate_dispatch_artifacts(run_dir, approved.state, approved.plan)
+
+
+def test_task_brief_reverses_only_windows_write_translation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "task-brief.md"
+    text = "原文\r\n第二行\n末尾\r"
+    path.write_text(text, encoding="utf-8", newline="\r\n")
+    monkeypatch.setattr("vega.loop_artifact_io.os", SimpleNamespace(linesep="\r\n"))
+    assert read_task_brief(tmp_path) == text
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n", 1))
+    assert read_task_brief(tmp_path) != text
+    path.write_bytes(text.encode("utf-8"))
+    with pytest.raises(ValueError, match="本机写入格式"):
+        read_task_brief(tmp_path)
+
+
+def test_compiler_rejects_report_newline_change(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    runtime = SupervisorAgentRuntime(workspace)
+    started = runtime.start_planning(repo, goal="修复示例函数")
+    proposal = _proposal_for_run(started.run_dir)
+    published = PlanningProposalRunner(
+        workspace, runner=_StaticRunner(proposal.model_dump_json()),
+    ).run(started.run_dir.name, timeout_seconds=60)
+    report = published.run_dir / "planning-proposal.md"
+    report.write_bytes(report.read_bytes().replace(b"\n", b"\r\n", 1))
+
+    result = runtime.compile_planning(published.run_dir.name)
+
+    assert result.state.phase == "needs_human"
+    assert "报告与结构化 Artifact 不一致" in runtime.status(result.run_dir.name)
+    assert not (result.run_dir / "change-contract.json").exists()
 
 
 @pytest.mark.parametrize(

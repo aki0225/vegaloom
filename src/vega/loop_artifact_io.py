@@ -62,6 +62,17 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def read_native_text_artifact(path: Path) -> str:
+    """精确逆转 write_redacted_text 的本机换行转换，保留内容自带的 CR。"""
+    raw = path.read_bytes().decode("utf-8")
+    if os.linesep == "\n":
+        return raw
+    text = raw.replace(os.linesep, "\n")
+    if text.replace("\n", os.linesep) != raw:
+        raise ValueError("文本 Artifact 与本机写入格式不一致")
+    return text
+
+
 def read_artifact_text(path: Path, prefix: str, issues: list[str]) -> str | None:
     if not path.is_file():
         issues.append(f"{prefix}_missing")
