@@ -233,8 +233,8 @@ def validate_dispatch_artifacts(
     run_dir: Path,
     state: AgentState,
     plan: AgentPlan,
-) -> None:
-    """dispatch 前复核批准、Checkpoint 与 Task Brief 属于同一现场。"""
+) -> str:
+    """复核批准和 Checkpoint，返回本次校验通过的非空 Task Brief。"""
 
     state.require_current_execution()
     if (
@@ -283,6 +283,9 @@ def validate_dispatch_artifacts(
         manifest.get(key) != value for key, value in expected.items()
     ):
         raise ValueError("Task Brief 与当前 Plan、Checkpoint 或内容摘要不一致")
+    if not brief.strip():
+        raise ValueError("当前 Task Brief 为空")
+    return brief
 
 
 def write_status_card(

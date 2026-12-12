@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from datetime import datetime
@@ -1030,6 +1031,77 @@ def test_pending_risk_repairs_only_explicitly_approved_defects(
     assert reviewer.calls == 2
     for artifact in (run.run_dir / "observations").glob("*.json"):
         assert json.loads(artifact.read_text(encoding="utf-8"))["risk"] == "blocked"
+
+
+@pytest.mark.parametrize(("case", "error"), [
+    ("transient", None),
+    ("persistent", "Task Brief 与当前 Plan"),
+    ("missing", "缺少可验证 Task Brief"),
+    ("empty", "Task Brief 为空"),
+    ("windows", None),
+    ("foreign", "本机写入格式不一致"),
+])
+def test_change_dispatch_uses_validated_task_brief(tmp_path, monkeypatch, case, error):
+    import vega.agent_provider_adapter as dispatch
+    from vega.agent_contract import canonical_digest
+    from vega.agent_persistence import load_agent_state
+
+    repo = _repo(tmp_path / "repo")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    runtime = SupervisorAgentRuntime(workspace)
+    contract = _contract().model_copy(update={"goal": "修复实例\r\n保持接口\n补验"})
+    plan = _execution_plan()
+    plan.work_items = plan.work_items[:1]
+    started = runtime.start_change(repo, contract=contract, execution_plan=plan)
+    approved = runtime.approve(started.run_dir.name, actor="user")
+    brief = approved.run_dir / "task-brief.md"
+    original = brief.read_bytes()
+    text = original.decode("utf-8").replace(os.linesep, "\n")
+    assert contract.goal in text
+    unexpected = "未通过摘要校验的替换内容"
+
+    if case in {"transient", "persistent"}:
+        resume = dispatch.require_verification_scope_resume
+
+        def replace_after_validation(*args):
+            resume(*args)
+            brief.write_text(unexpected, encoding="utf-8")
+
+        monkeypatch.setattr(dispatch, "require_verification_scope_resume", replace_after_validation)
+    elif case == "missing":
+        brief.unlink()
+    elif case == "empty":
+        brief.write_text(" ", encoding="utf-8")
+        manifest = approved.run_dir / "task-brief-manifest.json"
+        data = json.loads(manifest.read_bytes())
+        data.update(utf8_bytes=1, sha256=canonical_digest({"content": " "}))
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+    else:
+        monkeypatch.setattr("vega.loop_artifact_io.os.linesep", "\r\n")
+        brief.write_text(text, encoding="utf-8", newline="\r\n" if case == "windows" else "\n")
+
+    def event(message):
+        if case == "transient" and message.startswith("ChangeRun child 已预留"):
+            brief.write_bytes(original)
+
+    worker = _WorkerRunner(["src/one.py"])
+    worker.claimed_status = "blocked"
+    loop = _ChangeLoopRuntime(workspace, _ReviewerRunner())
+    adapter = SupervisorAgentProviderAdapter(
+        workspace, worker_runner=worker, loop_runtime=loop,
+        finish_runtime=_ChangeFinishRuntime(loop), event_reporter=event,
+    )
+    if error:
+        with pytest.raises(ValueError, match=error):
+            adapter.run_attempt(approved.run_dir.name, timeout_seconds=60)
+        assert worker.calls == 0
+        assert load_agent_state(approved.run_dir / "agent-state.json") == approved.state
+    else:
+        adapter.run_attempt(approved.run_dir.name, timeout_seconds=60)
+        assert worker.calls == 1
+        assert worker.prompts[0].startswith(text)
+        assert unexpected not in worker.prompts[0]
 
 
 def test_pre_core_blocked_worker_resumes_same_run_without_new_diff(

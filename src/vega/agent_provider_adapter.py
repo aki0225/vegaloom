@@ -45,7 +45,6 @@ from .agent_provider_preparation import (
     change_run_step_limit,
     next_attempt_context as _next_attempt_context,
     prepare_dispatch_binding,
-    read_task_brief as _read_task_brief,
     review_final_candidate,
     validate_prepared_workspace,
 )
@@ -177,7 +176,7 @@ class SupervisorAgentProviderAdapter:
         if not 60 <= timeout_seconds <= 3600:
             raise ValueError("Worker timeout 必须在 60..3600 秒之间")
         run_dir, state, plan, metadata = load_agent_bundle(self.workspace, run)
-        validate_dispatch_artifacts(run_dir, state, plan)
+        task_brief = validate_dispatch_artifacts(run_dir, state, plan)
         require_verification_scope_resume(self.workspace, run_dir, state, plan, metadata)
         work_item = require_executable_work_item(plan, state)
         change_context = load_change_run_context(
@@ -232,7 +231,6 @@ class SupervisorAgentProviderAdapter:
             comparison_base_sha=comparison_base_sha,
             comparison_paths=comparison_paths,
         )
-        task_brief = _read_task_brief(run_dir)
         config = load_project_config(repo)
         ensure_reviewer_runner(
             self.loop_runtime, config, agent_run_dir=run_dir, state=state,
