@@ -22,6 +22,7 @@ from .agent_persistence import read_agent_trace
 from .comparison_binding import require_comparison_binding_from_mapping
 from .project_config import ProjectConfig
 from .progress import make_execution_progress_reporter
+from .loop_artifact_io import read_native_text_artifact
 from .redaction import write_redacted_json_once
 from .review_contract import ReviewVerdict
 from .review_runtime import parse_review_verdict
@@ -76,7 +77,7 @@ def validate_prepared_workspace(
 
 def read_task_brief(run_dir: Path) -> str:
     try:
-        content = (run_dir / "task-brief.md").read_text(encoding="utf-8")
+        content = read_native_text_artifact(run_dir / "task-brief.md")
     except OSError as exc:
         raise ValueError("无法读取当前 Task Brief") from exc
     if not content.strip():

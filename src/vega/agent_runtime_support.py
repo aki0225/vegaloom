@@ -53,6 +53,7 @@ from .agent_repository_guard import (
     release_terminal_writer_claim,
 )
 from .agent_status_card import write_status_card as _write_status_card
+from .loop_artifact_io import read_native_text_artifact
 from .redaction import write_redacted_json, write_redacted_text
 from .run_utils import resolve_run_dir
 from .workspace_snapshot import ReviewWorkspaceSnapshot
@@ -261,7 +262,7 @@ def validate_dispatch_artifacts(
     ):
         raise ValueError("当前 ready State 没有匹配的 safe Checkpoint")
     try:
-        brief = (run_dir / "task-brief.md").read_text(encoding="utf-8")
+        brief = read_native_text_artifact(run_dir / "task-brief.md")
         manifest = json.loads(
             (run_dir / "task-brief-manifest.json").read_text(encoding="utf-8")
         )
