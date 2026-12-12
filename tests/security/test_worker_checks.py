@@ -57,6 +57,30 @@ def test_project_assertion_provenance(tmp_path: Path, monkeypatch, source, selec
 _VALID = 'from example import f\nassert f(0) == {}, "1:boundary"'
 
 
+@pytest.mark.parametrize("setup", [
+    'early = print("VEGA_CHECK_V1", __debug__)\nstop = sys.exit(0)',
+    'stop = sys.exit(0)',
+    'from sys import exit as len\nstop = len(0)',
+    'len = sys.exit\nstop = len(0)',
+    'import os\nclass Outer:\n    class Inner:\n        stop = os._exit(0)',
+    'class Example:\n    print("early")',
+    'class Example:\n    raise SystemExit(0)',
+    'print = len',
+    'from builtins import repr as print',
+    'def print(*args): pass',
+    'class print: pass',
+    'extra = "VEGA_CHECK_V1"',
+    'extra = "VEGA_CHECK_" "V1"',
+    'import builtins as b\nwrite = b.print\nx = write("early")',
+])
+def test_reject_marker_spoofing(tmp_path, monkeypatch, setup):
+    collector = CheckCollector(tmp_path, "thread", "turn", "f" * 32)
+    params = _events(tmp_path, monkeypatch, setup + "\n" + _VALID)
+    collector.observe("item/started", params)
+    collector.observe("item/completed", _complete(params))
+    assert collector.result is None
+
+
 @pytest.mark.parametrize("source", [
     'assert True, "1:normal"',
     'from example import f\nassert len([]) == 0, "1:normal"',

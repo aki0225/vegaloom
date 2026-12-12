@@ -332,6 +332,45 @@ def test_app_server_rejects_unverified_read_only_permission() -> None:
         )
 
 
+@pytest.mark.parametrize("drift", ["response", "stored", "revision", "policy"])
+def test_resume_preserves_original_binding(tmp_path, monkeypatch, drift):
+    runner = _runner(tmp_path)
+    runner._prepare_handle()
+    mutate_provider_sessions(
+        tmp_path, "agent.session", lambda state: setattr(state.handles["worker"], "thread_id", "original"),
+    )
+    client = _AppServerClient(AppServerInvocation(
+        executable="codex", run_dir=str(tmp_path), role_key="worker",
+        repo_path=str(tmp_path), sandbox="read-only",
+    ))
+
+    def resume(method, params, **kwargs):
+        assert method == "thread/resume" and params["threadId"] == "original"
+        if drift == "policy":
+            mutate_provider_sessions(
+                tmp_path, "agent.session", lambda state: setattr(state, "worker_permission_mode", "full-access"),
+            )
+        elif drift != "response":
+            field, value = ("thread_id", "replacement") if drift == "stored" else ("plan_revision", 2)
+            mutate_provider_sessions(
+                tmp_path, "agent.session", lambda state: setattr(state.handles["worker"], field, value),
+            )
+        return {
+            "thread": {"id": "foreign" if drift == "response" else "original"},
+            "cwd": str(tmp_path), "sandbox": {"type": "readOnly", "networkAccess": False},
+            "approvalPolicy": "never", "approvalsReviewer": "user",
+        }
+
+    monkeypatch.setattr(client.rpc, "request", resume)
+    with pytest.raises(RuntimeError, match="Thread"):
+        client._open_thread()
+    handle = load_provider_sessions(tmp_path).handles["worker"]
+    assert handle.thread_id == ("replacement" if drift == "stored" else "original")
+    assert handle.plan_revision == (2 if drift == "revision" else 1)
+    assert not handle.permissions_verified
+    assert client.thread_id is None
+
+
 @pytest.mark.parametrize(
     "override",
     [{"approvalPolicy": "never"}, {"approvalsReviewer": None},

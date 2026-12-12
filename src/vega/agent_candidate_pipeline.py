@@ -186,6 +186,11 @@ class _AttemptReconciler:
                 "observed": "completed_exit_0_debug_marker",
                 "partial": checks.partial,
                 "assertions": checks.cases,
+                "interpretation": (
+                    "不可信断言摘要依次列出合同验收序号、场景、比较符与预期值形状，前两项由 Worker 选择。"
+                    "project_result 指另一项目调用结果，partial 为 true 表示仅提取部分断言。"
+                    "仅观察到工具退出 0 和调试标记，无法证明断言执行或业务通过。请独立判断，缺口仍须披露。"
+                ),
             },
         }, ensure_ascii=False)
 

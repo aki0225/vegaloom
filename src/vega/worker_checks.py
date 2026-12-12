@@ -29,7 +29,7 @@ CHECK_PROMPT = """
 normal/boundary/invalid/regression/compatibility/invariant。可用已配置 Python 绝对路径和 -I -B；
 src 布局可先 import sys 并 sys.path.insert(0, "src")。可在内存定义示例类、函数和简单变量。
 直接导入本次修改的项目包，可定义派生类。用 1..4 条顶层 assert 比较项目调用结果与预期字面量，
-每条都带标签，最后只打印固定标记。不要提前打印或伪造。
+每条都带标签。示例仅用声明和项目调用，不要重定义 print 或提前输出，最后只打印一次固定标记。
 首选单引号 -c，脚本内只用双引号，不拼接命令、不做 shell 插值。
 python3 -B -c '
 from package import function
@@ -138,15 +138,40 @@ def _case(node: ast.Assert, names: dict[str, bool]) -> str | None:
         return None
 
 
+def _validate_statement(statement: ast.stmt, names: dict[str, bool]) -> None:
+    # 检查整个子树，类体、默认参数和赋值右侧也可能在首个断言之前运行。
+    for node in ast.walk(statement):
+        match node:
+            case ast.Name(id="print") | ast.Name(id="len", ctx=ast.Store()) | ast.arg(arg="len"):
+                raise ValueError
+            case ast.alias(name=name, asname=alias) if (alias or name.split(".")[0]) in {"print", "len", "*"}:
+                raise ValueError
+            case ast.ClassDef() | ast.FunctionDef():
+                if node.name in {"print", "len"} or node.decorator_list:
+                    raise ValueError
+            case ast.Constant(value=str(text)) if "VEGA_CHECK_V1" in text:
+                raise ValueError
+            case ast.Call() if _origin(node, names) is None and ast.unparse(node.func) != "len":
+                raise ValueError
+            case ast.Assign(targets=[ast.Name()]) | ast.Pass() | ast.Return() | ast.Assert():
+                continue
+            case ast.stmt() if node is not statement or not isinstance(node, (ast.Import, ast.ImportFrom)):
+                raise ValueError
+
+
 def _cases(source: str, paths: tuple[str, ...]) -> tuple[str | None, ...]:
     roots = {path.removeprefix("src/").split("/")[0].removesuffix(".py")
              for path in paths if path.endswith(".py")}
     body = ast.parse(source).body
-    if not body or ast.unparse(body.pop()) != "print('VEGA_CHECK_V1', __debug__)":
+    if (source.count("VEGA_CHECK_V1") != 1 or not body
+            or ast.unparse(body.pop()) != "print('VEGA_CHECK_V1', __debug__)"):
         return ()
     cases = []
     names: dict[str, bool] = {}
     for node in body:
+        if isinstance(node, ast.Expr) and ast.unparse(node) == "sys.path.insert(0, 'src')":
+            continue
+        _validate_statement(node, names)
         match node:
             case ast.Import() | ast.ImportFrom():
                 _imports(node, roots, names)
@@ -159,8 +184,6 @@ def _cases(source: str, paths: tuple[str, ...]) -> tuple[str | None, ...]:
                 names.pop(node.name, None)
                 if isinstance(node, ast.ClassDef) and any(_origin(base, names) is not None for base in node.bases):
                     names[node.name] = False
-            case ast.Expr() if ast.unparse(node) == "sys.path.insert(0, 'src')":
-                continue
             case ast.Assert():
                 cases.append(_case(node, names))
             case _:
