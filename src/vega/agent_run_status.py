@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -7,7 +8,7 @@ from typing import Any
 from .agent_contract import AgentObservation, AgentState
 from .agent_child_status import read_live_child_stage
 from .agent_persistence import AgentArtifactError, load_agent_state, read_agent_trace
-from .agent_operation import bound_operation_kind
+from .agent_operation import bound_operation_kind, matches_worker_dispatch
 from .execution_paths import ExecutionPathGuard
 from .progress import PROGRESS_ARTIFACT, PROGRESS_VERSION, RunProgressLog, safe_run_id
 from .run_utils import resolve_runs_root
@@ -209,7 +210,7 @@ def latest_worker_dispatch_binding(
     return _latest_dispatched_execution(
         trace_items,
         expected_run_id=state.run_id,
-        events={"worker_dispatch_committed", "worker_dispatch_reconciled"},
+        events=_WORKER_EVENTS,
     )
 
 
@@ -354,11 +355,42 @@ def agent_progress_items(
     if current is None:
         child_run = None
     else:
-        # 只在相邻两次快照都有可信绑定时补读上一 child，不能从 Trace 展示字段推断。
+        # Trace 可能先于状态更新，补读区间只能由相邻两次可信状态确定。
         if previous_child_run and previous_child_run != child_run:
             items.extend(_child_progress_items(workspace, previous_child_run) or [])
+            items.extend(_between_child_progress(workspace, run_dir, trace_items, previous_child_run, child_run))
         items.extend(current)
     return sorted(items, key=lambda item: str(item.get("ts") or "")), child_run
+
+
+def _between_child_progress(
+    workspace: Path, run_dir: Path, trace: list[dict[str, object]], previous: str, current: str,
+) -> list[dict[str, Any]]:
+    try:
+        bindings = list(_dispatch_bindings(trace, expected_run_id=run_dir.name))
+        if len({op for _, op, _ in bindings}) != len(bindings):
+            return []
+        workers = [row for row in bindings if row[2]["event"] in _WORKER_EVENTS]
+        children = [child for child, _, _ in workers]
+        start, end = children.index(previous), children.index(current)
+        if end <= start + 1 or len(set(children)) != len(children):
+            return []
+        path = run_dir / "trace.jsonl"
+        ExecutionPathGuard(run_dir.parent, run_dir).validate_artifact(path)
+        if path.stat().st_nlink != 1:
+            return []
+        window = workers[start:end + 1]
+        versions = [item.get("state_version") for _, _, item in window]
+        if not all(matches_worker_dispatch(run_dir, item) for _, _, item in window):
+            return []
+        if any(a >= b for a, b in zip(versions, versions[1:])):
+            return []
+        return [
+            event for child, _, _ in window[1:-1] if child != run_dir.name
+            for event in (_child_progress_items(workspace, child) or [])
+        ]
+    except (OSError, ValueError, TypeError):
+        return []
 
 
 def _child_progress_items(
@@ -418,17 +450,27 @@ def _copy_valid_timestamp(
     target["ts"] = timestamp
 
 
+_WORKER_EVENTS = {"worker_dispatch_committed", "worker_dispatch_reconciled"}
+
+
 def _latest_dispatched_execution(
     trace_items: list[dict[str, object]],
     *,
     expected_run_id: str,
     events: set[str] | None = None,
 ) -> tuple[str, str] | None:
-    latest_execution: tuple[str, str] | None = None
+    latest_execution = None
+    for child, operation, _ in _dispatch_bindings(trace_items, expected_run_id=expected_run_id, events=events):
+        latest_execution = (child, operation)
+    return latest_execution
+
+
+def _dispatch_bindings(
+    trace_items: list[dict[str, object]], *, expected_run_id: str, events: set[str] | None = None,
+) -> Iterator[tuple[str, str, dict[str, object]]]:
     operation_bindings: dict[str, str] = {}
     accepted_events = events or {
-        "worker_dispatch_committed",
-        "worker_dispatch_reconciled",
+        *_WORKER_EVENTS,
         "verification_retry_committed",
         "core_evidence_recheck_committed",
     }
@@ -454,5 +496,4 @@ def _latest_dispatched_execution(
         existing_child_run = operation_bindings.setdefault(operation_id, child_run)
         if existing_child_run != child_run:
             raise ValueError("worker dispatch Trace 存在 operation 身份冲突")
-        latest_execution = (child_run, operation_id)
-    return latest_execution
+        yield child_run, operation_id, item
