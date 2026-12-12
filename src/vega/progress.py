@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .redaction import redact_text, redact_value
+from .run_utils import _is_link_or_reparse
 
 PROGRESS_ARTIFACT = "progress.jsonl"
 PROGRESS_VERSION = 2
@@ -433,7 +434,7 @@ def _append_progress_jsonl(
 ) -> None:
     if path.parent.resolve(strict=True) != run_dir:
         raise ValueError("progress.jsonl 写入路径越过 run 边界")
-    if os.path.lexists(path) and _is_link_or_reparse_point(path):
+    if os.path.lexists(path) and _is_link_or_reparse(path):
         raise ValueError("progress.jsonl 不能是符号链接或 reparse point")
     flags = (
         os.O_APPEND
@@ -450,7 +451,7 @@ def _append_progress_jsonl(
             raise ValueError("progress.jsonl 必须是普通文件")
         if descriptor_stat.st_nlink != 1:
             raise ValueError("progress.jsonl 不能是 hardlink")
-        if _is_link_or_reparse_point(path):
+        if _is_link_or_reparse(path):
             raise ValueError("progress.jsonl 不能是符号链接或 reparse point")
         path_stat = path.stat()
         descriptor_stat = os.fstat(descriptor)
@@ -472,18 +473,6 @@ def _append_progress_jsonl(
     finally:
         if descriptor >= 0:
             os.close(descriptor)
-
-
-def _is_link_or_reparse_point(path: Path) -> bool:
-    try:
-        metadata = path.lstat()
-    except OSError:
-        return False
-    if stat.S_ISLNK(metadata.st_mode):
-        return True
-    file_attributes = getattr(metadata, "st_file_attributes", 0)
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return bool(file_attributes & reparse_flag)
 
 
 def make_execution_progress_reporter(

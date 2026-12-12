@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import errno
 import os
 import stat
 import subprocess
@@ -8,13 +7,8 @@ import threading
 from pathlib import Path
 from typing import BinaryIO
 
-
-_BUSY_ERRNOS = {
-    errno.EACCES,
-    errno.EAGAIN,
-    getattr(errno, "EDEADLK", errno.EACCES),
-}
-_BUSY_WINERRORS = {32, 33}
+from .run_lock import _is_busy_error, _lock_stream, _unlock_stream
+from .run_utils import _is_link_or_reparse
 
 
 class AgentRepositoryGuardError(ValueError):
@@ -69,10 +63,10 @@ class RepositoryChangeLock:
     ) -> RepositoryChangeLock:
         stream = _open_repository_lock_file(lock_path)
         try:
-            _lock_repository_stream(stream)
+            _lock_stream(stream)
         except OSError as exc:
             stream.close()
-            if _is_repository_lock_busy(exc):
+            if _is_busy_error(exc):
                 raise AgentRepositoryGuardBusyError(
                     "当前仓库正在创建或恢复另一个 ChangeRun，请稍后重试。"
                 ) from exc
@@ -99,7 +93,7 @@ class RepositoryChangeLock:
         unlock_error: OSError | None = None
         try:
             try:
-                _unlock_repository_stream(self._stream)
+                _unlock_stream(self._stream)
             except OSError as exc:
                 unlock_error = exc
         finally:
@@ -237,44 +231,3 @@ def _initialize_lock_stream(stream: BinaryIO) -> None:
     if stream.tell() == 0:
         stream.write(b"\0")
     stream.seek(0)
-
-
-def _lock_repository_stream(stream: BinaryIO) -> None:
-    stream.seek(0)
-    if os.name == "nt":
-        import msvcrt
-
-        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-        return
-    import fcntl
-
-    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-
-def _is_repository_lock_busy(exc: OSError) -> bool:
-    return (
-        exc.errno in _BUSY_ERRNOS
-        or getattr(exc, "winerror", None) in _BUSY_WINERRORS
-    )
-
-
-def _unlock_repository_stream(stream: BinaryIO) -> None:
-    stream.seek(0)
-    if os.name == "nt":
-        import msvcrt
-
-        msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-        return
-    import fcntl
-
-    fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
-
-
-def _is_link_or_reparse(path: Path) -> bool:
-    try:
-        metadata = path.lstat()
-    except OSError:
-        return False
-    attributes = getattr(metadata, "st_file_attributes", 0)
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return stat.S_ISLNK(metadata.st_mode) or bool(attributes & reparse_flag)

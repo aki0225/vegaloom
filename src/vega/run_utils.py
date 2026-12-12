@@ -34,7 +34,7 @@ def resolve_runs_root(workspace: Path, *, create: bool = False) -> Path | None:
         except OSError as exc:
             raise ValueError(f"无法创建 runs 根目录：{runs_dir}") from exc
 
-    if _is_link_or_reparse_point(runs_dir):
+    if _is_link_or_reparse(runs_dir):
         raise ValueError(
             "runs 根目录不能是符号链接、junction 或其他 reparse point；"
             "请改用 workspace 内的真实目录。"
@@ -128,7 +128,7 @@ def run_name(run_dir: Path) -> str:
     return run_dir.resolve().name
 
 
-def _is_link_or_reparse_point(path: Path) -> bool:
+def _is_link_or_reparse(path: Path) -> bool:
     try:
         metadata = path.lstat()
     except OSError:
