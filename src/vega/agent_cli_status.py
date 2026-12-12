@@ -76,6 +76,10 @@ _ACTION_TEXT: dict[PublicActionId, str] = {
         "在 Run Workspace `{run_workspace}` 目录执行 "
         "`vega takeover --run {run_id} --role <worker|reviewer>` 接管会话。"
     ),
+    "run.resume": (
+        "在 Run Workspace `{run_workspace}` 目录人工确认后执行 "
+        "`vega resume --run {run_id}`，重新校验检查点并恢复调度。"
+    ),
     "run.continue": (
         "在 Run Workspace `{run_workspace}` 目录执行 `{continue_command}` "
         "继续当前 ChangeRun。"

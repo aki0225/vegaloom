@@ -369,6 +369,60 @@ def test_driver_advances_more_than_twelve_contract_attempts(
     assert result.outcome == "completed" and calls == attempts > 12
 
 
+@pytest.mark.parametrize("damage", [None, "drift", "unknown", "source", "active", "handoff"])
+def test_paused_change_guidance(tmp_path, monkeypatch, damage):
+    from vega.agent_recovery import SupervisorAgentRecovery
+
+    repo = _repo(tmp_path / "repo")
+    monkeypatch.chdir(repo)
+    runtime = SupervisorAgentRuntime(repo)
+    started = runtime.start_change(repo, contract=_contract(), execution_plan=_execution_plan())
+    run = started.run_dir.name
+    runtime.approve(run, actor="user")
+    recovery = SupervisorAgentRecovery(repo)
+    paused = recovery.pause(run, reason="切换会话")
+    checkpoint = paused.run_dir / "checkpoints" / f"{paused.state.latest_checkpoint_id}.json"
+    if damage == "drift":
+        (bound_repo(paused.run_dir) / "src" / "example.py").write_text("drift", encoding="utf-8")
+    elif damage == "active":
+        monkeypatch.setattr("vega.agent_status_sources.latest_execution_payload",
+                            lambda *args: {"status": "running"})
+    elif damage == "handoff":
+        state = paused.state.model_copy(update={"handoff_status": "handoff_ready"})
+        save_agent_state(paused.run_dir / "agent-state.json", state)
+    elif damage:
+        data = json.loads(checkpoint.read_bytes())
+        if damage == "unknown":
+            data["external_side_effects"] = "unknown"
+        else:
+            data["resume_source_checkpoint"] = None
+        checkpoint.write_text(json.dumps(data), encoding="utf-8")
+
+    runner = CliRunner()
+    before = {p: p.read_bytes() for p in [paused.run_dir / "agent-state.json", checkpoint,
+                                        paused.run_dir / "trace.jsonl"]}
+    command = f"vega resume --run {run}"
+    for name in (("status",) if damage else ("status", "explain", "change")):
+        result = runner.invoke(app, [name, "--run", run, "--json"])
+        assert result.exit_code == (2 if name == "change" else 0), result.output
+        payload = json.loads(result.stdout)
+        actions = payload.get("explanation", payload)["safe_actions"]
+        if damage:
+            assert "run.resume" not in actions
+        else:
+            assert actions[0] == "run.resume"
+    for args in ([["status", "--full"]] if damage else [["status"], ["status", "--full"], ["explain"]]):
+        result = runner.invoke(app, [*args, "--run", run])
+        assert result.exit_code == 0, result.output
+        assert (command in result.stdout) == (damage is None)
+    assert {p: p.read_bytes() for p in before} == before
+    if damage is None:
+        assert recovery.resume_local(run).state.phase == "ready"
+    elif damage != "active":
+        with pytest.raises(ValueError):
+            recovery.resume_local(run)
+
+
 def test_driver_keeps_total_step_allowance_when_external_revision_shortens_plan(tmp_path, monkeypatch):
     from vega.agent_change_control import change_budget_snapshot
     from vega.agent_recovery import SupervisorAgentRecovery

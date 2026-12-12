@@ -119,6 +119,7 @@ def build_agent_cli_snapshot(
             state,
             plan,
             workspace_capture=workspace_capture,
+            metadata=metadata,
             repo_path=(
                 metadata.get("repo_path")
                 if isinstance(metadata.get("repo_path"), str)
