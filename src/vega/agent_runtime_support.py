@@ -15,6 +15,7 @@ from .agent_context import (
     task_brief_manifest,
 )
 from .agent_change_run import (
+    ChangeRunContext,
     load_change_run_context,
     task_brief_worker_verification,
 )
@@ -65,7 +66,14 @@ def load_agent_bundle(
     workspace: Path,
     run: str,
 ) -> tuple[Path, AgentState, AgentPlan, dict[str, object]]:
-    """读取 Agent 的三个权威本机 Artifact，并统一执行身份校验。"""
+    return load_agent_bundle_with_context(workspace, run)[:4]
+
+
+def load_agent_bundle_with_context(
+    workspace: Path,
+    run: str,
+) -> tuple[Path, AgentState, AgentPlan, dict[str, object], ChangeRunContext | None]:
+    """统一校验本机记录，返回本次读取所绑定的 ChangeRun 上下文。"""
 
     run_dir = resolve_run_dir(workspace, run)
     try:
@@ -91,8 +99,8 @@ def load_agent_bundle(
         ):
             raise ValueError("Agent State 与当前批准 Plan 不一致")
     validate_run_repository_binding(run_dir, state, metadata)
-    load_change_run_context(run_dir, state, plan, metadata)
-    return run_dir, state, plan, metadata
+    context = load_change_run_context(run_dir, state, plan, metadata)
+    return run_dir, state, plan, metadata, context
 
 
 def save_agent_plan(run_dir: Path, plan: AgentPlan) -> None:

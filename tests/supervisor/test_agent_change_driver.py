@@ -452,6 +452,37 @@ def test_driver_stops_at_total_step_limit(tmp_path, monkeypatch, limit_change):
     assert calls == (5 if limit_change == "grows" else 3)
 
 
+@pytest.mark.parametrize("consumer", ["budget", "approval"])
+def test_change_revalidates_context_once_per_call(tmp_path, monkeypatch, consumer):
+    repo = _repo(tmp_path / "repo")
+    started = SupervisorAgentRuntime(repo).start_change(
+        repo, contract=_contract(), execution_plan=_execution_plan(),
+    )
+    contract = started.run_dir / "change-contract.json"
+    plan = started.run_dir / "execution-plan.json"
+    reads = []
+    read_text = Path.read_text
+
+    def track_read(path, *args, **kwargs):
+        if path in (contract, plan):
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    def consume():
+        if consumer == "budget":
+            return execution_module.change_phase_step_limit(repo, started)
+        return build_change_approval_snapshot(started)
+
+    monkeypatch.setattr(Path, "read_text", track_read)
+    consume()
+    assert reads.count(contract) == reads.count(plan) == 1
+    changed = _execution_plan()
+    changed.work_items[0].objective = "未批准的目标"
+    plan.write_text(changed.model_dump_json(), encoding="utf-8")
+    with pytest.raises(ValueError, match="不再是当前 ChangeRun 合同的有效投影"):
+        consume()
+
+
 def test_change_rejects_approval_when_prompted_revision_changes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -39,8 +39,10 @@ def test_approval_shows_separate_timeout_sources(tmp_path, monkeypatch, provider
     current = SimpleNamespace(run_dir=tmp_path / "runs" / "budget")
     context = SimpleNamespace(contract=contract, execution_plan=plan,
                               worktree=SimpleNamespace(worktree_path=tmp_path))
-    monkeypatch.setattr("vega.agent_change_presentation.load_agent_bundle", lambda *_: (current.run_dir, state, None, {}))
-    monkeypatch.setattr("vega.agent_change_presentation.load_change_run_context", lambda *_: context)
+    monkeypatch.setattr(
+        "vega.agent_change_presentation.load_agent_bundle_with_context",
+        lambda *_: (current.run_dir, state, None, {}, context),
+    )
     if configured is not None:
         (tmp_path / ".vega.yaml").write_text(f"verification:\n  timeout_seconds: {configured}\n", encoding="utf-8")
     prompt = build_change_approval_snapshot(current, provider_timeout_seconds=provider_timeout).prompt
