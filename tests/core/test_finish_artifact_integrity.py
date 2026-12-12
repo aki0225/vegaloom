@@ -273,6 +273,41 @@ def test_finish_rejects_corrupt_local_review_verdict(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("contains_worker_chat", True),
+        ("contains_worker_chat", 0),
+        ("evidence_consistent", "false"),
+        ("workspace_changed_during_review", 0),
+        ("review_execution_issues", ["changed"]),
+        ("evidence_issues", ["stale"]),
+        ("source_untracked_content_complete", False),
+        ("current_untracked_content_complete", 1),
+        ("repo_path", "bad\0path"),
+        ("invalid_utf8", None),
+    ],
+)
+def test_finish_rejects_synchronized_invalid_review_context(tmp_path, field, value):
+    workspace, repo, run_dir = _create_successful_loop(tmp_path, verify=True)
+    review = _read_json(run_dir / "state.json")["iterations"][0]["review_run"]
+    child = workspace / "runs" / review / "review-context.json"
+    local = run_dir / "iterations" / "01" / child.name
+    for path in (child, local):
+        if field == "invalid_utf8":
+            path.write_bytes(b"\xff")
+        else:
+            _write_json(path, {**_read_json(path), field: value})
+
+    FinishRuntime(workspace).run(run_dir.name)
+
+    summary = _read_json(run_dir / "finish-summary.json")
+    assert summary["finish_status"] == "needs_human"
+    assert summary["artifact_integrity"]["valid"] is False
+    assert summary["latest_verdict"] is None
+    assert not goal_evidence.validate_review_evidence_freshness(workspace, repo, review).fresh
+
+
+@pytest.mark.parametrize(
     ("mutation", "expected_issue"),
     [
         ("missing_result", "iteration_01_risk_gate_result_missing"),

@@ -98,8 +98,7 @@ def validate_reflect_evidence_freshness(
         issues.append("source_run_id_mismatch")
     if state.get("status") != "success":
         issues.append("source_reflect_not_success")
-    source_repo = str(state.get("repo_path") or "")
-    if not source_repo or _normalized_path(source_repo) != _normalized_path(repo):
+    if not _repo_matches(state.get("repo_path"), repo):
         issues.append("source_repo_mismatch")
     if not evidence:
         issues.append("source_snapshot_missing")
@@ -213,14 +212,11 @@ def validate_review_evidence_freshness(
 ) -> EvidenceFreshness:
     repo = repo_path.resolve()
     review_dir = resolve_run_dir(workspace, review_run)
-    state, state_issue = _load_review_state(review_dir / "state.json")
-    context, context_issue = _load_json_object(review_dir / "review-context.json")
-    verdict, verdict_issue = _load_review_verdict(review_dir / "review-verdict.json")
-    comparison_base_sha, comparison_paths, comparison_issues = (
-        comparison_binding_from_mapping(
-            context or {}
-        )
+    review_issues: list[str] = []
+    state, context, verdict = _validate_review_files(
+        _read_review_files(review_dir), review_dir, repo, review_issues,
     )
+    comparison_base_sha, comparison_paths, comparison_issues = comparison_binding_from_mapping(context)
     current_snapshot, snapshot_issues = _capture_current_workspace_snapshot(
         workspace,
         repo,
@@ -230,32 +226,15 @@ def validate_review_evidence_freshness(
         capture_workspace=capture_runtime_workspace,
     )
     current_fingerprint = current_snapshot.fingerprint if current_snapshot else ""
-    issues = [
-        *comparison_issues,
-        *snapshot_issues,
-    ]
-    if state_issue:
-        issues.append(f"review_state_{state_issue}")
-    if context_issue:
-        issues.append(f"review_context_{context_issue}")
-    if verdict_issue:
-        issues.append(f"review_verdict_{verdict_issue}")
-    state_payload = state.model_dump() if state else {}
-    context = context or {}
-    review_repo = str(state_payload.get("repo_path") or "")
-    if state and state.run_id != review_dir.name:
-        issues.append("review_run_id_mismatch")
-    if not review_repo or _normalized_path(review_repo) != _normalized_path(repo):
+    issues = [*comparison_issues, *snapshot_issues, *review_issues]
+    source_run = state.source_run if state else ""
+    if not state:
         issues.append("review_repo_mismatch")
-    if verdict and state and verdict.verdict != state.verdict:
-        issues.append("review_state_verdict_mismatch")
-    source_run = str(state_payload.get("source_run") or "")
-    if not source_run or context.get("source_run") != source_run:
-        issues.append("review_source_mismatch")
     if not context.get("evidence_consistent"):
         issues.append("review_evidence_inconsistent")
     if context.get("workspace_changed_during_review"):
         issues.append("workspace_changed_during_review")
+    trusted_fingerprint = snapshot_id = ""
     if source_run:
         try:
             reflect_freshness = validate_reflect_evidence_freshness(
@@ -266,23 +245,11 @@ def validate_review_evidence_freshness(
             )
         except FileNotFoundError:
             issues.append("source_reflect_missing")
-            trusted_fingerprint = ""
-            snapshot_id = ""
         else:
             issues.extend(reflect_freshness.issues)
             trusted_fingerprint = reflect_freshness.trusted_workspace_fingerprint
             snapshot_id = reflect_freshness.snapshot_id
-        _validate_review_risk_gate(
-            workspace,
-            repo,
-            source_run,
-            context,
-            verdict,
-            issues,
-        )
-    else:
-        trusted_fingerprint = ""
-        snapshot_id = ""
+        _validate_review_risk_gate(workspace, repo, source_run, context, verdict, issues)
 
     review_fingerprints = {
         str(context.get("source_workspace_fingerprint") or ""),
@@ -363,7 +330,7 @@ def validate_loop_artifact_integrity(
         if state is None:
             return _artifact_integrity(issues)
 
-    if _normalized_path(state.repo_path) != _normalized_path(repo_path):
+    if not _repo_matches(state.repo_path, repo_path):
         issues.append("loop_repo_mismatch")
     if state.run_id != loop_dir.name:
         issues.append("loop_run_id_mismatch")
@@ -409,62 +376,32 @@ def validate_loop_artifact_integrity(
             continue
         if iteration.interrupted_step is not None or iteration.interrupted_at is not None:
             issues.append(f"{prefix}_completed_with_interruption_metadata")
-        # 前序 iteration 的 Reflect 会被后续 worker 的合法改动自然淘汰，不能拿终态
-        # 工作区重算其历史风险；否则多轮 loop 会产生错误的 fail-closed。最终 iteration
-        # 仍必须以当前可信工作区重算，防止影响终态结论的风险结果被同步降级。
+        # 后续工作可能改变工作区。仅最后一轮的审查前范围门禁和风险门禁以当前工作区重算。
         recompute_from_current_workspace = iteration.iteration == latest_iteration
-        scope_gate_integrity = validate_iteration_scope_gate_artifacts(
-            iteration_dir,
-            iteration,
-            phase="pre_verification",
-            # verification 可能在 pre gate 之后修改工作区；只对 post gate 使用终态
-            # 工作区重算，pre gate 保持 result/report/state/trace 的绑定校验。
-            repo_path=None,
-            trace_path=loop_dir / "trace.jsonl",
-            required=state.scope_gate_required,
-            expected_head_sha=state.initial_head_sha,
-            expected_policy_sha256=state.scope_policy_sha256,
-            comparison_base_sha=state.comparison_base_sha,
-            comparison_paths=tuple(state.comparison_paths),
-        )
-        issues.extend(f"{prefix}_{issue}" for issue in scope_gate_integrity.issues)
-        post_scope_gate_integrity = validate_iteration_scope_gate_artifacts(
-            iteration_dir,
-            iteration,
-            phase="post_verification",
-            # 最终工作区只用于重算真正紧邻 reviewer 的 pre-review gate。
-            repo_path=None,
-            trace_path=loop_dir / "trace.jsonl",
-            required=state.scope_gate_required,
-            expected_head_sha=state.initial_head_sha,
-            expected_policy_sha256=state.scope_policy_sha256,
-            comparison_base_sha=state.comparison_base_sha,
-            comparison_paths=tuple(state.comparison_paths),
-        )
-        issues.extend(
-            f"{prefix}_post_verification_{issue}"
-            for issue in post_scope_gate_integrity.issues
-        )
-        review_scope_gate_integrity = validate_iteration_scope_gate_artifacts(
-            iteration_dir,
-            iteration,
-            phase="pre_review",
-            repo_path=repo_path if recompute_from_current_workspace else None,
-            trace_path=loop_dir / "trace.jsonl",
-            required=state.scope_gate_required,
-            expected_head_sha=state.initial_head_sha,
-            expected_policy_sha256=state.scope_policy_sha256,
-            comparison_base_sha=state.comparison_base_sha,
-            comparison_paths=tuple(state.comparison_paths),
-        )
-        issues.extend(
-            f"{prefix}_pre_review_{issue}" for issue in review_scope_gate_integrity.issues
-        )
+        current_repo = repo_path if recompute_from_current_workspace else None
+        for phase, issue_prefix in (
+            ("pre_verification", prefix),
+            ("post_verification", f"{prefix}_post_verification"),
+            ("pre_review", f"{prefix}_pre_review"),
+        ):
+            scope = validate_iteration_scope_gate_artifacts(
+                iteration_dir,
+                iteration,
+                phase=phase,
+                repo_path=current_repo if phase == "pre_review" else None,
+                trace_path=loop_dir / "trace.jsonl",
+                required=state.scope_gate_required,
+                expected_head_sha=state.initial_head_sha,
+                expected_policy_sha256=state.scope_policy_sha256,
+                comparison_base_sha=state.comparison_base_sha,
+                comparison_paths=tuple(state.comparison_paths),
+            )
+            issues.extend(f"{issue_prefix}_{issue}" for issue in scope.issues)
         gate_integrity = validate_iteration_risk_gate_artifacts(
             iteration_dir,
             iteration,
             workspace=workspace if recompute_from_current_workspace else None,
-            repo_path=repo_path if recompute_from_current_workspace else None,
+            repo_path=current_repo,
             trace_path=loop_dir / "trace.jsonl",
         )
         issues.extend(f"{prefix}_{issue}" for issue in gate_integrity.issues)
@@ -494,6 +431,21 @@ def validate_loop_artifact_integrity(
     elif state.current_iteration != 0:
         issues.append("loop_current_iteration_unexpected")
 
+    issues.extend(_unbound_artifact_issues(loop_dir, expected_iteration_dirs))
+    return _artifact_integrity(
+        issues,
+        review_verdicts=verdicts,
+        verification_results=verification_results,
+        risk_gate_results=risk_gate_results,
+        reviewed_workspace_fingerprint=reviewed_workspace_fingerprints.get(
+            latest_iteration,
+            "",
+        ),
+    )
+
+
+def _unbound_artifact_issues(loop_dir: Path, expected_iteration_dirs: set[Path]) -> list[str]:
+    issues: list[str] = []
     for artifact_name, issue_name in (
         ("scope-gate-result.json", "unbound_scope_gate_result"),
         ("scope-gate-report.md", "unbound_scope_gate_report"),
@@ -515,17 +467,7 @@ def validate_loop_artifact_integrity(
         for path in sorted(loop_dir.glob(f"iterations/*/{artifact_name}")):
             if path.parent.resolve() not in expected_iteration_dirs:
                 issues.append(f"{issue_name}:{path.relative_to(loop_dir).as_posix()}")
-
-    return _artifact_integrity(
-        issues,
-        review_verdicts=verdicts,
-        verification_results=verification_results,
-        risk_gate_results=risk_gate_results,
-        reviewed_workspace_fingerprint=reviewed_workspace_fingerprints.get(
-            latest_iteration,
-            "",
-        ),
-    )
+    return issues
 
 
 def _validate_project_policy_snapshot(
@@ -653,8 +595,7 @@ def _validate_loop_evidence_freshness(
     ]
     if str(state_payload.get("run_id") or "") != loop_dir.name:
         issues.append("loop_run_id_mismatch")
-    loop_repo = str(state_payload.get("repo_path") or "")
-    if not loop_repo or _normalized_path(loop_repo) != _normalized_path(repo):
+    if not _repo_matches(state_payload.get("repo_path"), repo):
         issues.append("loop_repo_mismatch")
     iterations = state_payload.get("iterations") or []
     latest = iterations[-1] if iterations else {}
@@ -711,6 +652,85 @@ def _validate_loop_evidence_freshness(
     )
 
 
+_ReviewFiles = dict[str, tuple[dict[str, Any] | None, str | None]]
+
+
+def _read_review_files(review_dir: Path, *, local: bool = False) -> _ReviewFiles:
+    # 校验与副本比对必须使用同一份原始 JSON，不能用模型默认值补全证据。
+    return {
+        "state": _load_json_object(review_dir / ("review-state.json" if local else "state.json")),
+        "context": _load_json_object(review_dir / "review-context.json"),
+        "verdict": _load_json_object(review_dir / "review-verdict.json"),
+    }
+
+
+def _validate_review_files(
+    files: _ReviewFiles,
+    review_dir: Path,
+    repo: Path,
+    issues: list[str],
+    iteration: LoopIterationState | None = None,
+) -> tuple[ReviewState | None, dict[str, Any], ReviewVerdict | None]:
+    prefix = f"iteration_{iteration.iteration:02d}_child_review" if iteration else "review"
+    state, state_issue = _parse_review_state(*files["state"])
+    context, context_issue = files["context"]
+    verdict, verdict_issue = _parse_review_verdict(*files["verdict"])
+    errors = {"state": state_issue, "context": context_issue, "verdict": verdict_issue}
+    issues.extend(f"{prefix}_{kind}_{issue}" for kind, issue in errors.items() if issue)
+    source = state.source_run if state else ""
+    expected = verdict.verdict if verdict else None
+    if iteration:
+        source, expected = iteration.reflect_run, iteration.verdict
+        if state and state.runner_status != iteration.reviewer_status:
+            issues.append(f"{prefix}_runner_status_mismatch")
+        if verdict and verdict.verdict != expected:
+            issues.append(f"{prefix}_verdict_mismatch")
+    elif state and verdict and state.verdict != expected:
+        issues.append("review_state_verdict_mismatch")
+    if state:
+        if state.run_id != review_dir.name:
+            issues.append(f"{prefix}_run_id_mismatch")
+        if not _repo_matches(state.repo_path, repo):
+            issues.append(f"{prefix}_repo_mismatch")
+        if not source or state.source_run != source:
+            issues.append(f"{prefix}_source_mismatch")
+        if expected and not _review_state_allows_verdict(state, expected):
+            issues.append(f"{prefix}_state_not_trusted")
+    issues.extend(_review_context_issues(context, repo, source, expected, prefix))
+    return state, context or {}, verdict
+
+
+def _repo_matches(path: object, repo: Path) -> bool:
+    try:
+        return isinstance(path, str) and bool(path) and _normalized_path(path) == _normalized_path(repo)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _review_context_issues(
+    context: dict[str, Any] | None, repo: Path, source: str | None, verdict: str | None, prefix: str,
+) -> list[str]:
+    if context is None:
+        return ["review_source_mismatch"] if prefix == "review" else []
+    issues = []
+    if not source or context.get("source_run") != source:
+        key = "review" if prefix == "review" else f"{prefix}_context"
+        issues.append(f"{key}_source_mismatch")
+    if not _repo_matches(context.get("repo_path"), repo):
+        issues.append(f"{prefix}_context_repo_mismatch")
+    if verdict == "approve" and not (
+        context.get("contains_worker_chat") is False
+        and context.get("evidence_consistent") is True
+        and context.get("workspace_changed_during_review") is False
+        and context.get("source_untracked_content_complete") is True
+        and context.get("current_untracked_content_complete") is True
+        and context.get("review_execution_issues") == []
+        and context.get("evidence_issues") == []
+    ):
+        issues.append(f"{prefix}_evidence_inconsistent")
+    return issues
+
+
 def _validate_iteration_review(
     workspace: Path,
     repo_path: Path,
@@ -727,7 +747,8 @@ def _validate_iteration_review(
             issues.append(f"{prefix}_review_verdict_unexpected")
         return ""
     review_issue_start = len(issues)
-    local_verdict, local_verdict_issue = _load_review_verdict(local_verdict_path)
+    local_files = _read_review_files(iteration_dir, local=True)
+    local_verdict, local_verdict_issue = _parse_review_verdict(*local_files["verdict"])
     if local_verdict_issue:
         issues.append(f"{prefix}_local_review_verdict_{local_verdict_issue}")
     if local_verdict:
@@ -746,68 +767,33 @@ def _validate_iteration_review(
         issues.append(f"{prefix}_review_run_unavailable")
         return ""
 
-    child_state_path = review_dir / "state.json"
-    child_context_path = review_dir / "review-context.json"
-    child_verdict_path = review_dir / "review-verdict.json"
-    child_state, child_state_issue = _load_review_state(child_state_path)
-    child_context, child_context_issue = _load_json_object(child_context_path)
-    child_verdict, child_verdict_issue = _load_review_verdict(child_verdict_path)
-    if child_state_issue:
-        issues.append(f"{prefix}_child_review_state_{child_state_issue}")
-    if child_context_issue:
-        issues.append(f"{prefix}_child_review_context_{child_context_issue}")
-    if child_verdict_issue:
-        issues.append(f"{prefix}_child_review_verdict_{child_verdict_issue}")
-
-    if child_state:
-        if child_state.run_id != review_dir.name:
-            issues.append(f"{prefix}_child_review_run_id_mismatch")
-        if _normalized_path(child_state.repo_path) != _normalized_path(repo_path):
-            issues.append(f"{prefix}_child_review_repo_mismatch")
-        if child_state.source_run != iteration.reflect_run:
-            issues.append(f"{prefix}_child_review_source_mismatch")
-        if child_state.runner_status != iteration.reviewer_status:
-            issues.append(f"{prefix}_child_review_runner_status_mismatch")
-        if not _review_state_allows_verdict(child_state, iteration.verdict):
-            issues.append(f"{prefix}_child_review_state_not_trusted")
-    if child_context:
-        if child_context.get("source_run") != iteration.reflect_run:
-            issues.append(f"{prefix}_child_review_context_source_mismatch")
-        child_context_repo = child_context.get("repo_path")
-        if (
-            not isinstance(child_context_repo, str)
-            or _normalized_path(child_context_repo) != _normalized_path(repo_path)
-        ):
-            issues.append(f"{prefix}_child_review_context_repo_mismatch")
-    if child_verdict and child_verdict.verdict != iteration.verdict:
-        issues.append(f"{prefix}_child_review_verdict_mismatch")
+    files = _read_review_files(review_dir)
+    _, child_context, child_verdict = _validate_review_files(
+        files, review_dir, repo_path, issues, iteration,
+    )
     issues.extend(disclosure_issues(f"{prefix}_child", risk_gate_result, child_verdict))
 
     reviewed_workspace_fingerprint = validated_review_workspace_fingerprint(
-        child_context,
-        iteration.verdict,
-        issues,
-        prefix,
-        risk_gate_result,
+        child_context, iteration.verdict, issues, prefix, risk_gate_result,
     )
-    for local_name, child_path, issue_name in (
-        ("review-state.json", child_state_path, "review_state_hash_mismatch"),
-        ("review-context.json", child_context_path, "review_context_hash_mismatch"),
-        ("review-verdict.json", child_verdict_path, "review_verdict_hash_mismatch"),
-    ):
-        local_path = iteration_dir / local_name
-        if not local_path.exists():
-            issues.append(f"{prefix}_local_{local_name.replace('.', '_')}_missing")
-        elif child_path.exists() and not _json_artifacts_equivalent(
-            local_path,
-            child_path,
-        ):
-            issues.append(f"{prefix}_{issue_name}")
-
+    issues.extend(_review_copy_issues(local_files, files, prefix))
     if local_verdict and len(issues) == review_issue_start:
         verdicts.append(local_verdict)
         return reviewed_workspace_fingerprint
     return ""
+
+
+def _review_copy_issues(local_files: _ReviewFiles, files: _ReviewFiles, prefix: str) -> list[str]:
+    issues = []
+    for kind, (child, child_issue) in files.items():
+        local, issue = local_files[kind]
+        if issue == "missing":
+            issues.append(f"{prefix}_local_review-{kind}_json_missing")
+        elif child_issue != "missing" and (
+            issue or child_issue or _sha256_json(local) != _sha256_json(child)
+        ):
+            issues.append(f"{prefix}_review_{kind}_hash_mismatch")
+    return issues
 
 
 def _validate_interrupted_iteration(
@@ -902,7 +888,7 @@ def _validate_verification_binding(
         validate_verification_workspace_fingerprint(payload, prefix, issues)
     if not isinstance(payload.get("repo_path"), str):
         issues.append(f"{prefix}_verification_repo_missing")
-    elif _normalized_path(payload["repo_path"]) != _normalized_path(repo_path):
+    elif not _repo_matches(payload["repo_path"], repo_path):
         issues.append(f"{prefix}_verification_repo_mismatch")
 
 
@@ -1107,7 +1093,12 @@ def _load_loop_state(path: Path) -> tuple[LoopAutomationState | None, str | None
 
 
 def _load_review_state(path: Path) -> tuple[ReviewState | None, str | None]:
-    payload, issue = _load_json_object(path)
+    return _parse_review_state(*_load_json_object(path))
+
+
+def _parse_review_state(
+    payload: dict[str, Any] | None, issue: str | None,
+) -> tuple[ReviewState | None, str | None]:
     if issue:
         return None, issue
     assert payload is not None
@@ -1118,7 +1109,12 @@ def _load_review_state(path: Path) -> tuple[ReviewState | None, str | None]:
 
 
 def _load_review_verdict(path: Path) -> tuple[ReviewVerdict | None, str | None]:
-    payload, issue = _load_json_object(path)
+    return _parse_review_verdict(*_load_json_object(path))
+
+
+def _parse_review_verdict(
+    payload: dict[str, Any] | None, issue: str | None,
+) -> tuple[ReviewVerdict | None, str | None]:
     if issue:
         return None, issue
     assert payload is not None
@@ -1135,7 +1131,7 @@ def _load_json_object(path: Path) -> tuple[dict[str, Any] | None, str | None]:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except OSError:
         return None, "unreadable"
-    except json.JSONDecodeError:
+    except ValueError:
         return None, "invalid_json"
     if not isinstance(payload, dict):
         return None, "schema_invalid"
@@ -1147,12 +1143,8 @@ def _normalized_path(path: str | Path) -> str:
 
 
 def _read_json(path: Path) -> dict:
-    if not path.exists():
-        return {}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    payload, _ = _load_json_object(path)
+    return payload or {}
 
 
 def _review_state_allows_verdict(state: ReviewState, verdict: str) -> bool:
@@ -1201,14 +1193,6 @@ def _artifact_integrity(
     )
 
 
-def _json_artifacts_equivalent(first: Path, second: Path) -> bool:
-    first_payload, first_issue = _load_json_object(first)
-    second_payload, second_issue = _load_json_object(second)
-    if first_issue or second_issue:
-        return False
-    return _sha256_json(first_payload or {}) == _sha256_json(second_payload or {})
-
-
 def _read_text(path: Path) -> str:
     if not path.exists():
         return ""
@@ -1235,8 +1219,7 @@ def _load_source_brief_artifact(
     source_state = _read_json(source_dir / "state.json")
     if str(source_state.get("run_id") or "") != source_dir.name:
         issues.append("source_brief_run_id_mismatch")
-    source_repo = str(source_state.get("repo_path") or "")
-    if not source_repo or _normalized_path(source_repo) != _normalized_path(repo_path):
+    if not _repo_matches(source_state.get("repo_path"), repo_path):
         issues.append("source_brief_repo_mismatch")
     if source_state.get("status") != "success":
         issues.append("source_brief_state_not_success")
