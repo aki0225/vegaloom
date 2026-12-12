@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +11,7 @@ from .agent_repository_binding import require_git_root
 from .git_read import git_read_environment, run_git_bytes, run_git_capture
 from .redaction import redact_text
 from .repository_identity import resolve_git_revision
+from .run_utils import _is_link_or_reparse
 from .tracked_workspace import (
     capture_tracked_scope_snapshot,
     collect_comparison_changed_paths,
@@ -427,13 +427,3 @@ def _read_git_text(repo: Path, command: list[str]) -> str:
 def _validate_run_id(run_id: str) -> None:
     if _RUN_ID_PATTERN.fullmatch(run_id) is None:
         raise GitCandidateError("ChangeRun run_id 只能使用安全的短标识")
-
-
-def _is_link_or_reparse(path: Path) -> bool:
-    try:
-        metadata = path.lstat()
-    except OSError:
-        return False
-    attributes = getattr(metadata, "st_file_attributes", 0)
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return stat.S_ISLNK(metadata.st_mode) or bool(attributes & reparse_flag)

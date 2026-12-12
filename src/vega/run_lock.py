@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
+from .run_utils import _is_link_or_reparse
+
 
 _ALLOWED_OPERATIONS = {
     "agent.adjudicate_side_effects",
@@ -203,7 +205,7 @@ def _prepare_control_dir(run_dir: Path) -> Path:
         raise RunMutationLockError(
             f"无法创建 run 控制目录：run={run_dir.name}，error={type(exc).__name__}"
         ) from exc
-    if _is_link_or_reparse_point(control_dir):
+    if _is_link_or_reparse(control_dir):
         raise RunMutationLockError("run 控制目录不能是符号链接、junction 或 reparse point")
     try:
         resolved_control = control_dir.resolve(strict=True)
@@ -215,7 +217,7 @@ def _prepare_control_dir(run_dir: Path) -> Path:
 
 
 def _open_lock_file(lock_path: Path) -> BinaryIO:
-    if os.path.lexists(lock_path) and _is_link_or_reparse_point(lock_path):
+    if os.path.lexists(lock_path) and _is_link_or_reparse(lock_path):
         raise RunMutationLockError("run lock 不能是符号链接或 reparse point")
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)
     no_follow = getattr(os, "O_NOFOLLOW", 0)
@@ -382,15 +384,3 @@ def _read_owner_metadata(path: Path, expected_run_id: str) -> dict[str, object] 
 
 def _is_busy_error(error: OSError) -> bool:
     return error.errno in _BUSY_ERRNOS or getattr(error, "winerror", None) in _BUSY_WINERRORS
-
-
-def _is_link_or_reparse_point(path: Path) -> bool:
-    try:
-        metadata = path.lstat()
-    except OSError:
-        return False
-    if stat.S_ISLNK(metadata.st_mode):
-        return True
-    file_attributes = getattr(metadata, "st_file_attributes", 0)
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return bool(file_attributes & reparse_flag)
