@@ -5,11 +5,10 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
+from .agent_change_core import CoreChild
 from .agent_worker_evidence import (
     decision_label,
     hash_evidence_refs,
-    load_child_state,
-    load_finish_summary,
     observation_from_child,
     require_child_quiescent,
 )
@@ -243,32 +242,28 @@ class SupervisorAgentVerificationRetry:
         operation_id: str,
         bound: AgentRun,
     ) -> AgentRun:
-        child_run = prepared.child_dir.name
         try:
             provider_runner = runner_name(
                 self.provider,
                 persistent_session=self.persistent_sessions,
             )
-            if prepared.retry_reason != "core_evidence_recheck":
-                self.loop_runtime.continue_assist(
-                    child_run,
-                    prepared.repo,
-                    worker_name=provider_runner,
-                    reviewer_name=provider_runner,
-                    verify=True,
-                    verification_commands=list(prepared.work_item.verification),
-                    verification_retry_baseline=prepared.core_workspace_baseline,
-                    **({"acceptance_supplement": prepared.acceptance_supplement}
-                       if prepared.acceptance_supplement else {}),
-                )
-            self.finish_runtime.run(child_run)
-            require_child_quiescent(prepared.child_dir)
-            child_state = load_child_state(prepared.child_dir, prepared.repo)
-            finish_summary = load_finish_summary(prepared.child_dir, child_run)
+            child = CoreChild(prepared.child_dir, prepared.repo, self.finish_runtime)
             if prepared.retry_reason == "core_evidence_recheck":
                 from .agent_core_recheck import require_rechecked_finish
 
+                child_state = child.finish()
+                finish_summary = child.load_summary()
                 require_rechecked_finish(prepared, operation_id, finish_summary)
+            else:
+                child_state = child.verify(
+                    self.loop_runtime,
+                    worker_name=provider_runner,
+                    reviewer_name=provider_runner,
+                    commands=prepared.work_item.verification,
+                    retry_baseline=prepared.core_workspace_baseline,
+                    acceptance_supplement=prepared.acceptance_supplement,
+                )
+                finish_summary = child.load_summary()
             after = capture_bound_workspace(prepared.run_dir)
             if not same_tracked_workspace(prepared.before, after):
                 return self._observe_failure(

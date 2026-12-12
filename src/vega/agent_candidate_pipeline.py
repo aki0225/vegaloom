@@ -6,14 +6,13 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from .agent_change_core import CoreChild
 from .agent_worker_evidence import (
     ExecutedWorkerAttempt,
     PreparedWorkerAttempt,
     WorkerClaim,
     decision_label,
     evaluate_worker_claim,
-    load_child_state,
-    load_finish_summary,
     observation_from_child,
     require_child_quiescent,
     read_acceptance_references,
@@ -182,18 +181,14 @@ class _AttemptReconciler:
         assert self.claim is not None
         child_dir = self.executed.child_dir
         try:
-            self.pipeline.loop_runtime.continue_assist(
-                child_dir.name,
-                self.prepared.repo,
+            child = CoreChild(child_dir, self.prepared.repo, self.pipeline.finish_runtime)
+            self.child_state = child.verify(
+                self.pipeline.loop_runtime,
                 worker_name=self.prepared.worker_name,
                 reviewer_name=self.prepared.reviewer_name,
-                verify=True,
-                verification_commands=list(self.prepared.verification_commands),
+                commands=self.prepared.verification_commands,
             )
-            self.pipeline.finish_runtime.run(child_dir.name)
-            require_child_quiescent(child_dir)
-            self.child_state = load_child_state(child_dir, self.prepared.repo)
-            self.finish_summary = load_finish_summary(child_dir, child_dir.name)
+            self.finish_summary = child.load_summary()
         except (OSError, ValueError, ValidationError) as exc:
             require_child_quiescent(child_dir)
             return self._failure(
