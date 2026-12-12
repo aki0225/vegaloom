@@ -126,7 +126,8 @@ def test_review_evidence_binds_all_reviewer_inputs(tmp_path: Path) -> None:
     assert len(runner.prompts) == 1
     assert "完整变更文件清单" in runner.prompts[0]
     assert "实际缺陷、必要验收缺口与可选建议" in runner.prompts[0]
-    assert "不得把 Worker 自述 passed" in runner.prompts[0]
+    assert "Worker 或宿主自述不得当成控制器验证事实" in runner.prompts[0]
+    assert "不证明命令已执行或通过" in runner.prompts[0]
     assert '"reviewed_files"' in runner.prompts[0]
     assert _read_json(review_run / "state.json")["status"] == "success"
 

@@ -70,6 +70,7 @@ class QueueReviewer:
         self.fail_on_call = fail_on_call
         self.workspace = workspace
         self.prompts: list[str] = []
+        self.timeouts: list[int] = []
         self.execution_contexts: list[object] = []
         self.live_status: list[dict[str, object]] = []
 
@@ -82,9 +83,10 @@ class QueueReviewer:
         timeout_seconds: int,
         execution_context=None,
     ) -> RunnerResult:
-        del repo_path, timeout_seconds
+        del repo_path
         assert sandbox == "read-only"
         self.prompts.append(prompt)
+        self.timeouts.append(timeout_seconds)
         self.execution_contexts.append(execution_context)
         if self.workspace is not None:
             self.live_status.append(
@@ -143,7 +145,7 @@ def test_review_queue_splits_over_budget_diff_and_aggregates_coverage(
     reflect_run = ReflectRuntime(workspace).run(repo)
     reviewer = QueueReviewer(workspace=workspace)
 
-    review_run = ReviewRuntime(workspace, runner=reviewer).run(
+    review_run = ReviewRuntime(workspace, runner=reviewer, timeout_seconds=137).run(
         repo,
         reflect_run.name,
     )
@@ -155,6 +157,8 @@ def test_review_queue_splits_over_budget_diff_and_aggregates_coverage(
     progress = _read_jsonl(review_run / "progress.jsonl")
 
     assert len(reviewer.prompts) >= 2
+    assert reviewer.timeouts == [137] * len(reviewer.prompts)
+    assert all("本次审查时限 137 秒" in prompt for prompt in reviewer.prompts)
     assert all("worker 的完整聊天记录" in prompt for prompt in reviewer.prompts)
     assert len(
         {
@@ -171,6 +175,10 @@ def test_review_queue_splits_over_budget_diff_and_aggregates_coverage(
     assert len(queue["findings"]) == 1
     assert all(item["prompt_chars"] <= 60000 for item in queue["items"])
     assert all(item["diff_chars"] <= 1000 for item in queue["items"])
+    for item, prompt in zip(queue["items"], reviewer.prompts, strict=True):
+        directory = review_run / item["artifact_dir"]
+        assert directory.joinpath("prompt.md").read_text(encoding="utf-8") == prompt
+        assert _read_json(directory / "prompt-metrics.json")["chars"] == len(prompt)
     assert state["status"] == "success"
     assert verdict["verdict"] == "approve"
     assert verdict["reviewed_files"] == queue["covered"]

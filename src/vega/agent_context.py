@@ -99,10 +99,7 @@ def compile_task_brief(
             "最终合同条件（全部 Work Item 完成后判断）",
             plan.success_conditions or ["未声明"],
         ),
-        *_verification_sections(
-            work_item.verification,
-            worker_verification,
-        ),
+        *_verification_sections(work_item.verification, worker_verification),
         (
             "风险提示",
             [
@@ -118,16 +115,8 @@ def compile_task_brief(
         (
             "下一动作",
             [
-                "只处理当前 Work Item；即使后续事项位于相同文件，也不要提前实现。"
+                "只处理当前 Work Item，即使后续事项位于相同文件，也不要提前实现。"
                 "遇到范围变化、未知副作用或证据冲突时停止并请求人工。",
-                *(
-                    [
-                        "不要为了完成自述重复运行完整 Vega Gate；"
-                        "完成最小自检后交回 Candidate，Gate 会独立重跑。"
-                    ]
-                    if worker_verification is not None
-                    else []
-                ),
             ],
         ),
     ]
@@ -217,12 +206,12 @@ def _verification_sections(
 ) -> list[tuple[str, Sequence[str]]]:
     if worker_verification is None:
         return [("验证要求", gate_verification or ["未声明"])]
+    gate_checks = gate_verification or ["未声明"]
+    if worker_verification and tuple(worker_verification) == tuple(gate_verification):
+        gate_checks = ["同「Worker 最小自检」清单，由控制器独立执行全部命令。"]
     return [
         ("Worker 最小自检", worker_verification or ["未声明"]),
-        (
-            "Vega 确定性 Gate（Candidate 冻结后执行）",
-            gate_verification or ["未声明"],
-        ),
+        ("Vega 确定性 Gate（Candidate 冻结后执行）", gate_checks),
     ]
 
 

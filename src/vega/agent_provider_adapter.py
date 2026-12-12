@@ -143,7 +143,6 @@ class SupervisorAgentProviderAdapter:
             prepared,
             child_dir,
             prompt,
-            timeout_seconds,
             operation_id,
             bound,
         )
@@ -330,7 +329,6 @@ class SupervisorAgentProviderAdapter:
         prepared: PreparedWorkerAttempt,
         child_dir: Path,
         prompt: str,
-        timeout_seconds: int,
         operation_id: str,
         bound: AgentRun,
     ) -> ExecutedWorkerAttempt:
@@ -348,23 +346,24 @@ class SupervisorAgentProviderAdapter:
         # 宿主和 Worker 沙箱的依赖缓存不同；检查职责不能因此退回给用户。
         prompt += (
             "\n\n## 实现与验证交接\n"
-            "当前仅允许单 Writer，不得派生子代理；项目强制子角色时以 blocked 报告规则位置和冲突，"
-            "不得自行改成 inline，也不得把 Vega 只读 Reviewer 当作可写 check。"
-            "控制器会在受管 Worktree 执行本轮已批准的全部验证命令，随后进行独立审查。"
-            "返回前完成任务必要的项目验收，不重复控制器固定全套；无法验收时如实报告缺口。"
-            "acceptance_refs 可引用当前批准范围内已有 md/txt/log/json 材料（path、原文 sha256），"
-            "最多4份、每份4096字节；不含凭据、完整聊天或推理，不得为此写 Run 目录或扩大范围。"
-            "先只读检查测试工具；缺失时禁止 Worker 安装或重建依赖（含离线），已登记的准备命令交由控制器执行。"
-            "实现完成、仅测试工具或依赖不可用时，claimed_status 使用 completed，"
-            "在 tests_claimed 如实列出失败或未运行的命令及原因；这只表示提交验证，不表示测试通过。"
-            "代码尚未完成、需扩大授权或存在未知外部副作用时仍使用 blocked。"
-            "不要为准备环境修改依赖清单、锁文件或验证策略，也不要擅自联网安装。\n"
+            f"本轮总时限 {prepared.timeout_seconds} 秒（含调查、实现和自检）。"
+            "围绕批准行为做最小复现，避免无关探索。完成任务指定自检和必要验收，预留时间返回结构化结果。"
+            "控制器独立执行全部固定验证后送审，除任务明确要求外无需重复全套。"
+            "仅限单 Writer，不得派生子代理。项目强制子角色时用 blocked 报告规则位置和冲突，"
+            "不得自行改成 inline 或让只读 Reviewer 代做可写检查。"
+            "acceptance_refs 限批准范围内已有 md/txt/log/json（path、原文 sha256，最多4份、每份4096字节）。"
+            "不得传凭据、完整聊天或推理，不得为此写 Run 或扩大范围。"
+            "只读检查测试工具，缺失时由控制器执行已登记的准备命令。"
+            "禁止自行安装或重建依赖（含离线），不得为准备环境修改依赖清单、锁文件或验证策略。"
+            "代码已完成、仅测试工具或依赖不可用时用 claimed_status=completed 交付验证。"
+            "在 tests_claimed 如实列出失败或未运行的命令及原因，无法验收时如实报告缺口。"
+            "代码未完成、需扩大授权或有未知外部副作用时用 blocked。\n"
         )
         result = prepared.runner.run(
             prompt,
             prepared.repo,
             sandbox="workspace-write",
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=prepared.timeout_seconds,
             execution_context=execution_context,
         )
         if result.termination_unconfirmed:

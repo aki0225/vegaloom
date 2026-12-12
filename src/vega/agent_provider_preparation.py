@@ -191,6 +191,7 @@ def review_final_candidate(
             diff_text,
             batch=index,
             total=len(batches),
+            timeout_seconds=timeout_seconds,
         )
         if len(prompt) > config.prompt_budget.reviewer_max_chars:
             return _blocked_final_observation(
@@ -396,11 +397,13 @@ def _final_review_prompt(
     *,
     batch: int,
     total: int,
+    timeout_seconds: int,
 ) -> str:
     return (
         "# Vega 最终集成审查\n\n"
-        "你是独立只读 Reviewer。只判断累计 Candidate 是否满足已批准合同。"
-        "不要相信 Worker 自述，不要修改文件。输出严格匹配 ReviewVerdict JSON。\n\n"
+        "你是独立只读 Reviewer，核对累计 Candidate 的已批准行为、回归、必要证据和风险。"
+        f"本批审查时限 {timeout_seconds} 秒，证据足够时直接裁决，预留时间返回 ReviewVerdict JSON。"
+        "不要信任 Worker 自述，不修改文件或运行验证命令。\n\n"
         "可在 change_impacts 中解释修改功能与影响，每项包含 summary 和 locations，"
         "locations 每项仅使用当前 Candidate 真实文件的 file 和正整数 line；"
         "这是模型意见，不是机器证据，信息不足时填 []，不影响门禁。\n\n"

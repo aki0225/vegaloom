@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vega.agent_context import compile_task_brief
 from vega.agent_contract import AgentPlan, AgentWorkItem, approve_plan
 
@@ -34,6 +36,7 @@ def test_task_brief_preserves_all_required_facts() -> None:
     assert "## 批准时观察事实（可能已被前序修改改变）" in brief.content
     assert "其余" not in brief.content
     assert "外部副作用声明：none" in brief.content
+    assert "## 验证要求" in brief.content
 
     current = compile_task_brief(
         plan=plan,
@@ -88,7 +91,19 @@ def test_task_brief_separates_current_and_later_work_items() -> None:
     assert "即使后续事项位于相同文件，也不要提前实现" in brief.content
 
 
-def test_change_run_task_brief_separates_worker_self_check_from_gate() -> None:
+_CHECKS = ("python -m pytest tests/test_quota.py -q", "git diff --check")
+
+
+@pytest.mark.parametrize(("gate", "worker", "shared"), [
+    pytest.param(_CHECKS, _CHECKS, True, id="same"),
+    pytest.param(_CHECKS, _CHECKS[::-1], False, id="reordered"),
+    pytest.param(_CHECKS, _CHECKS[:1], False, id="subset"),
+    pytest.param(_CHECKS, (), False, id="no-worker-checks"),
+    pytest.param((), (), False, id="both-empty"),
+])
+def test_change_run_task_brief_separates_worker_self_check_from_gate(
+    gate: tuple[str, ...], worker: tuple[str, ...], shared: bool,
+) -> None:
     plan = approve_plan(
         AgentPlan(
             task_id="task-context-verification-boundary",
@@ -98,11 +113,7 @@ def test_change_run_task_brief_separates_worker_self_check_from_gate() -> None:
                     work_item_id="W1",
                     objective="修复配额计算",
                     allowed_paths=["src/quota.py", "tests/test_quota.py"],
-                    verification=[
-                        "python -m pytest tests/test_quota.py -q",
-                        "python -m pytest tests -q",
-                        "git diff --check",
-                    ],
+                    verification=list(gate),
                     external_side_effects="none",
                 )
             ],
@@ -114,12 +125,16 @@ def test_change_run_task_brief_separates_worker_self_check_from_gate() -> None:
     brief = compile_task_brief(
         plan=plan,
         work_item_id="W1",
-        worker_verification=[
-            "python -m pytest tests/test_quota.py -q",
-            "git diff --check",
-        ],
+        worker_verification=worker,
     )
 
-    assert "## Worker 最小自检" in brief.content
-    assert "## Vega 确定性 Gate（Candidate 冻结后执行）" in brief.content
-    assert "不要为了完成自述重复运行完整 Vega Gate" in brief.content
+    _, _, checks = brief.content.partition("## Worker 最小自检\n\n")
+    worker_text, _, gate_text = checks.partition("## Vega 确定性 Gate（Candidate 冻结后执行）\n\n")
+    gate_lines = gate_text.partition("## 风险提示")[0].strip().splitlines()
+    assert worker_text.strip().splitlines() == [f"- {cmd}" for cmd in worker or ("未声明",)]
+    if shared:
+        assert "同「Worker 最小自检」清单" in gate_lines[0]
+        assert "控制器独立执行全部命令" in gate_lines[0]
+        assert all(brief.content.count(cmd) == 1 for cmd in gate)
+    else:
+        assert gate_lines == [f"- {cmd}" for cmd in gate or ("未声明",)]
