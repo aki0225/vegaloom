@@ -729,6 +729,7 @@ def test_multi_item_change_run_adds_one_final_integration_review(
     assert integration["status"] == "approve"
     assert '"verification": "passed"' in reviewer.prompts[-1]
     assert "不要仅因 Reviewer sandbox" in reviewer.prompts[-1]
+    assert "本批审查时限 60 秒" in reviewer.prompts[-1]
     report = json.loads(
         (result.run_dir / "agent-final-report.json").read_text(encoding="utf-8")
     )
@@ -1098,10 +1099,15 @@ def test_change_dispatch_uses_validated_task_brief(tmp_path, monkeypatch, case, 
         assert worker.calls == 0
         assert load_agent_state(approved.run_dir / "agent-state.json") == approved.state
     else:
-        adapter.run_attempt(approved.run_dir.name, timeout_seconds=60)
+        adapter.run_attempt(approved.run_dir.name, timeout_seconds=137)
         assert worker.calls == 1
         assert worker.prompts[0].startswith(text)
         assert unexpected not in worker.prompts[0]
+        assert "本轮总时限 137 秒（含调查、实现和自检）" in worker.prompts[0]
+        assert "预留时间返回结构化结果" in worker.prompts[0]
+        assert "为准备环境修改依赖清单、锁文件或验证策略" in worker.prompts[0]
+        assert "无法验收时如实报告缺口" in worker.prompts[0]
+        assert worker.timeouts == [137]
 
 
 def test_pre_core_blocked_worker_resumes_same_run_without_new_diff(
@@ -1189,6 +1195,7 @@ class _WorkerRunner:
         self.calls = 0
         self.path_calls: dict[str, int] = {}
         self.prompts: list[str] = []
+        self.timeouts: list[int] = []
         self.claimed_status = "completed"
 
     def run(
@@ -1200,10 +1207,10 @@ class _WorkerRunner:
         timeout_seconds: int,
         execution_context: RunnerExecutionContext | None = None,
     ) -> RunnerResult:
-        del timeout_seconds
         assert sandbox == "workspace-write"
         assert execution_context is not None
         self.prompts.append(prompt)
+        self.timeouts.append(timeout_seconds)
         relative = self.targets[self.calls]
         target = repo_path / relative
         self.calls += 1

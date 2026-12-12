@@ -395,16 +395,6 @@ def test_repeated_artifact_build_is_byte_identical(
         "_build_project_context",
         lambda *_args: "固定项目上下文\n",
     )
-    monkeypatch.setattr(
-        materializer,
-        "render_review_prompt",
-        lambda inputs: json.dumps(
-            inputs,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ),
-    )
     verification = _verification_payload(materializer, case)
     first, first_metadata = materializer._build_case_artifacts(
         repo,
@@ -420,6 +410,8 @@ def test_repeated_artifact_build_is_byte_identical(
         verification,
         "a" * 40,
     )
+    assert b"# Review Pack" in first["core-review-prompt.md"]
+    assert "本次审查时限".encode("utf-8") not in first["core-review-prompt.md"]
     assert first == second
     assert first_metadata == second_metadata
 

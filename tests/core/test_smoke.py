@@ -316,7 +316,7 @@ def test_review_pack_generates_isolated_context_from_reflect_run(tmp_path) -> No
     reflect_run = ReflectRuntime(tmp_path).run(repo_dir, source_run=brief_run.name, test_log=test_log)
 
     runner = StaticRunner([_review_json("approve")])
-    run_dir = ReviewRuntime(tmp_path, runner=runner).run(repo_dir, reflect_run.name)
+    run_dir = ReviewRuntime(tmp_path, runner=runner, timeout_seconds=137).run(repo_dir, reflect_run.name)
     assert len(runner.calls) == 1
     assert runner.calls[0]["sandbox"] == "read-only"
 
@@ -333,6 +333,10 @@ def test_review_pack_generates_isolated_context_from_reflect_run(tmp_path) -> No
     ]:
         assert run_dir.joinpath(artifact).exists(), artifact
     prompt = run_dir.joinpath("review-prompt.md").read_text(encoding="utf-8")
+    assert runner.calls[0]["prompt"] == prompt
+    assert runner.calls[0]["timeout_seconds"] == 137
+    assert "本次审查时限 137 秒" in prompt
+    assert "审查包足够时直接裁决" in prompt
     assert "不包含 worker 的完整聊天记录" in prompt
     assert "pytest passed" in prompt
     assert "changed" in prompt
@@ -1807,6 +1811,7 @@ def test_adapters_init_codex_writes_vega_skills(tmp_path, monkeypatch) -> None:
     assert "review.acceptance_missing" in agent_skill_text and "review.supplement" in agent_skill_text
     assert "主动独立补验" in agent_skill_text
     assert "完整已批准合同" in agent_skill_text and "实际导入" in agent_skill_text
+    assert "逐项核对全部必要缺口和已知返修场景" in agent_skill_text
     assert "不能拆命令规避权限" in agent_skill_text
     assert "未分类历史 needs_human" in agent_skill_text
     assert "Git 自动化只限于受管 Worktree" in agent_skill_text

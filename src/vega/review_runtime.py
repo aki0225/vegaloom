@@ -199,7 +199,7 @@ def _execute_reviewer(
                     output_schema=_verdict_output_schema(required_reviews),
                 )
             ),
-            render_prompt=render_review_prompt,
+            render_prompt=lambda task_inputs: render_review_prompt(task_inputs, timeout_seconds=timeout_seconds),
             parse_verdict=_review_verdict_from_result,
             trusted_result=review_result_is_trusted,
             execution_context=execution_context,
@@ -332,7 +332,7 @@ class ReviewRuntime:
             inputs["evidence_consistent"] = False
         pre_review_evidence_issues = list(inputs["evidence_issues"])
         state.changed_files = inputs["changed_files"]
-        metrics = _write_review_pack_artifacts(run_dir, inputs)
+        metrics = _write_review_pack_artifacts(run_dir, inputs, self.timeout_seconds)
         trace.write("review_pack_written", changed_files=state.changed_files)
         trace.write(
             "review_evidence_checked",
@@ -836,13 +836,13 @@ def _write_runner_status_report(
     return filename
 
 
-def _write_review_pack_artifacts(run_dir: Path, inputs: dict[str, Any]) -> PromptMetrics:
+def _write_review_pack_artifacts(run_dir: Path, inputs: dict[str, Any], timeout_seconds: int) -> PromptMetrics:
     run_dir.joinpath("review-checklist.md").write_text(
         redact_text(render_review_checklist()),
         encoding="utf-8",
     )
     review_pack = render_review_pack(inputs)
-    review_prompt = render_review_prompt(inputs)
+    review_prompt = render_review_prompt(inputs, timeout_seconds=timeout_seconds)
     run_dir.joinpath("review-pack.md").write_text(review_pack, encoding="utf-8")
     run_dir.joinpath("review-prompt.md").write_text(review_prompt, encoding="utf-8")
     run_dir.joinpath("project-context.md").write_text(
