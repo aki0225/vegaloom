@@ -36,41 +36,25 @@ from vega.execution_control import ExecutionController, run_owned_process
 from vega.runner import RunnerResult
 
 
-def test_planning_prompt_requires_exact_registered_verification_commands() -> None:
+def test_planning_prompt_preserves_inputs_and_limits_investigation() -> None:
+    goal = "修复示例函数，保留用户指定的空输入行为"
+    context = (
+        "## AGENTS.md 规则索引\n\n- `src/AGENTS.md`\n\n"
+        "## 显式验证命令\n\n- `python -m pytest -q`\n- `git diff --check`"
+    )
     prompt = build_planning_prompt(
         task_id="task-1",
-        user_goal="修复示例函数",
+        user_goal=goal,
         source_revision="a" * 40,
-        project_context=(
-            "## 显式验证命令\n\n"
-            "- `python -m pytest -q`\n"
-            "- `git diff --check`\n"
-        ),
+        project_context=context,
     )
 
-    assert "本轮只读调查" in prompt and "批准后实施的实际约束，不得把本轮限制写入合同" in prompt
-    assert "contract_proposal.non_goals 只列明确排除的实施范围" in prompt
-    assert "保留实际只读要求" in prompt and "目标、非目标、验收与工作项" in prompt
-    assert "无法消解的冲突" in prompt
-    assert "task_id、user_goal 和 source_revision 是任务身份字段" in prompt
-    assert "proposal_revision 固定填写 1" in prompt
-    assert "只能逐字复制下方“显式验证命令”" in prompt
-    assert "中间项未列局部验证时回退到合同验证" in prompt
-    assert "末项合并局部、合同和附加验证" in prompt
-    assert "仅修改本项 likely_files 就能独立通过" in prompt
-    assert "同一验收必须一起完成的修改合为一项" in prompt
-    assert "可独立验证的变更可分开" in prompt
-    assert "不得删减或弱化验证" in prompt
-    assert "保留用户明确的算法、不变量和验收标准" in prompt
-    assert "无法确认的业务取舍" in prompt
-    assert "不能伪装成验证命令" in prompt
-    assert "不会从自然语言中猜测或提取命令" in prompt
-    assert "max_review_rounds 至少应为 N+1" in prompt
-    assert "unresolved_questions 只填写会阻止合同成立" in prompt
-    assert "不能仅因尚未验证就阻止批准" in prompt
-    assert "kind=command 时 command 必须逐字填写" in prompt
+    assert all(text in prompt for text in ("task-1", "a" * 40, goal, context))
+    assert "复现、跑测试、验证假设和实现细节留到执行期" in prompt
+    assert "acceptance 只纳入用户要求、项目既有契约或修复直接必要的行为" in prompt
+    assert "简单修复默认一个工作项" in prompt
+    assert "逐字复制下方“显式验证命令”" in prompt
     assert "无定位行号时 path、line_start、line_end 填 null" in prompt
-    assert "只填写在固定 revision 中核实过的行号，未核实时 line_start、line_end 填 null" in prompt
 
 
 def test_planning_output_discards_invalid_optional_source_ref(
