@@ -10,7 +10,9 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from .agent_change_contract import ChangeContract
 from .agent_contract_support import canonical_digest
+from .redaction import is_sensitive_key, redact_text
 from .workspace_check import capture_review_workspace
 
 
@@ -29,7 +31,8 @@ CHECK_PROMPT = """
 normal/boundary/invalid/regression/compatibility/invariant。可用已配置 Python 绝对路径和 -I -B；
 src 布局可先 import sys 并 sys.path.insert(0, "src")。可在内存定义示例类、函数和简单变量。
 直接导入本次修改的项目包，可定义派生类。用 1..4 条顶层 assert 比较项目调用结果与预期字面量，
-每条都带标签。示例仅用声明和项目调用，不要重定义 print 或提前输出，最后只打印一次固定标记。
+每条都带标签。仅按任务需要区分条件，显式检查实例化、正常往返、配置优先级或异常行为；无法验证的如实说明。
+仅用声明和项目调用，不重定义 print 或提前输出，只在最后打印一次标记。
 首选单引号 -c，脚本内只用双引号，不拼接命令、不做 shell 插值。
 python3 -B -c '
 from package import function
@@ -46,8 +49,21 @@ class WorkerChecks(BaseModel):
     operation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     session: Digest
     fingerprint: Digest
+    mentions: tuple[Digest, ...] = Field(max_length=8)
     partial: bool
     cases: tuple[Case, ...] = Field(min_length=1, max_length=4)
+
+
+def contract_symbols(contract: ChangeContract) -> dict[str, str]:
+    if not contract.approval_is_current():
+        return {}
+    text = redact_text("\n".join([contract.goal, *contract.acceptance]))
+    # 只从合同取回原名。辅助进程只接收和返回摘要值，不透传脚本中的新名称。
+    words = re.findall(r"""[A-Za-z0-9_./\\@'":=-]+""", text)
+    names = (name for word in words if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\.?", word)
+             and not word.endswith(".py") for name in word.split(".") if 2 <= len(name) <= 32)
+    return {canonical_digest({"symbol": name}): name for name in list(dict.fromkeys(names))[:128]
+            if not is_sensitive_key(name) and not re.search(r"token|secret|passw|credential|private|auth|api_?key|redacted", name, re.I)}
 
 
 def session_digest(thread: str, turn: str) -> str:
@@ -73,7 +89,7 @@ def _script(command: str) -> str:
     return match[2] or ("" if "PY" in match[3].splitlines() else match[3])
 
 
-def _imports(node: ast.Import | ast.ImportFrom, roots: set[str], names: dict[str, bool]) -> None:
+def _imports(node: ast.Import | ast.ImportFrom, roots: set[str], names: dict[str, bool], symbols: set[str]) -> None:
     module = node.module if isinstance(node, ast.ImportFrom) else None
     for alias in node.names:
         name = alias.asname or alias.name.split(".")[0]
@@ -82,6 +98,8 @@ def _imports(node: ast.Import | ast.ImportFrom, roots: set[str], names: dict[str
         names.pop(name, None)
         if (module or alias.name).split(".")[0] in roots:
             names[name] = False
+            if module:
+                symbols.add(alias.name)
 
 
 def _origin(expr: ast.expr, names: dict[str, bool]) -> bool | None:
@@ -138,9 +156,17 @@ def _case(node: ast.Assert, names: dict[str, bool]) -> str | None:
         return None
 
 
-def _validate_statement(statement: ast.stmt, names: dict[str, bool]) -> None:
+def _record_symbols(node: ast.AST, names: dict[str, bool], symbols: set[str]) -> None:
+    if isinstance(node, ast.Attribute) and _origin(node, names) is not None:
+        symbols.add(node.attr)
+    if isinstance(node, ast.Call) and _origin(node, names) is not None:
+        symbols.update(key.arg for key in node.keywords if key.arg)
+
+
+def _validate_statement(statement: ast.stmt, names: dict[str, bool], symbols: set[str]) -> None:
     # 检查整个子树，类体、默认参数和赋值右侧也可能在首个断言之前运行。
     for node in ast.walk(statement):
+        _record_symbols(node, names, symbols)
         match node:
             case ast.Name(id="print") | ast.Name(id="len", ctx=ast.Store()) | ast.arg(arg="len"):
                 raise ValueError
@@ -159,7 +185,7 @@ def _validate_statement(statement: ast.stmt, names: dict[str, bool]) -> None:
                 raise ValueError
 
 
-def _cases(source: str, paths: tuple[str, ...]) -> tuple[str | None, ...]:
+def _cases(source: str, paths: tuple[str, ...], symbols: set[str]) -> tuple[str | None, ...]:
     roots = {path.removeprefix("src/").split("/")[0].removesuffix(".py")
              for path in paths if path.endswith(".py")}
     body = ast.parse(source).body
@@ -171,10 +197,10 @@ def _cases(source: str, paths: tuple[str, ...]) -> tuple[str | None, ...]:
     for node in body:
         if isinstance(node, ast.Expr) and ast.unparse(node) == "sys.path.insert(0, 'src')":
             continue
-        _validate_statement(node, names)
+        _validate_statement(node, names, symbols)
         match node:
             case ast.Import() | ast.ImportFrom():
-                _imports(node, roots, names)
+                _imports(node, roots, names, symbols)
             case ast.Assign(targets=[ast.Name(id=name)], value=value):
                 origin = _origin(value, names)
                 names.pop(name, None)
@@ -201,7 +227,8 @@ def _successful(item: dict) -> bool:
 class CheckCollector:
     """每个 Turn 独占；任何后续工具、并行或不匹配事件均不能沿用旧结果。"""
 
-    def __init__(self, repo: Path, thread: str, turn: str, operation: str):
+    def __init__(self, repo: Path, thread: str, turn: str, operation: str, symbol_digests: tuple[str, ...] = ()):
+        self.symbol_digests = symbol_digests
         self.repo = repo
         self.thread = thread
         self.turn = turn
@@ -259,11 +286,14 @@ class CheckCollector:
                     or snapshot.unsafe_index_paths or not snapshot.git_control_complete
                     or not snapshot.ignored_manifest_complete):
                 return
-            cases = _cases(source, snapshot.changed_files)
+            symbols: set[str] = set()
+            cases = _cases(source, snapshot.changed_files, symbols)
+            matched = {canonical_digest({"symbol": name}) for name in symbols}
             if len(cases) > 4:
                 return
             self.pending = key, command, WorkerChecks(
                 operation_id=self.operation, session=session_digest(self.thread, self.turn),
+                mentions=tuple(key for key in self.symbol_digests if key in matched)[:8],
                 fingerprint=snapshot.fingerprint, partial=None in cases, cases=tuple(c for c in cases if c),
             )
         except (OSError, ValueError, RuntimeError, SyntaxError, TypeError, OverflowError):

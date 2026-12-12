@@ -167,7 +167,9 @@ def test_worker_transfers_only_selected_assertions(tmp_path: Path) -> None:
     run_dir.mkdir(parents=True)
     context = _execution_context(run_dir, "checks", [])
     runner = _runner(run_dir)
+    from vega.agent_contract_support import canonical_digest
     runner.acceptance_count = 1
+    runner.symbol_digests = (canonical_digest({"symbol": "read"}),)
     result = runner.run(
         "CHECK_ASSERTIONS", repo, sandbox="workspace-write",
         timeout_seconds=30, execution_context=context,
@@ -175,6 +177,7 @@ def test_worker_transfers_only_selected_assertions(tmp_path: Path) -> None:
     assert result.status == "success"
     assert "VEGA_CHECK_V1" in json.loads((repo / ".fake-app-server-state.json").read_text(encoding="utf-8"))["prompts"][0]
     assert result.worker_checks is not None
+    assert result.worker_checks.mentions == runner.symbol_digests
     assert result.worker_checks.cases == ("1:boundary:Eq:int",)
     assert result.worker_checks.operation_id == context.execution_id
     assert "PRIVATE_LITERAL" not in repr(result)

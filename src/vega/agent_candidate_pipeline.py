@@ -39,6 +39,7 @@ from .finish_runtime import FinishRuntime
 from .loop_runtime import LoopAutomationRuntime
 from .models import LoopAutomationState
 from .tracked_workspace import collect_committed_diff
+from .worker_checks import contract_symbols
 from .workspace_check import capture_review_workspace
 
 
@@ -171,13 +172,15 @@ class _AttemptReconciler:
             return references
         checks = self.executed.result.worker_checks
         candidate = self.candidate
-        assert checks and candidate
+        assert checks and candidate and self.prepared.change_context
         diff = collect_committed_diff(
             self.prepared.repo, candidate.parent_sha, ["--binary", "--full-index"],
             comparison_head_sha=candidate.candidate_sha,
         )
         if hashlib.sha256(diff.encode()).hexdigest() != checked_diff:
             return references
+        allowed = contract_symbols(self.prepared.change_context.contract)
+        mentions = [name for key, name in allowed.items() if key in checks.mentions]
         return json.dumps({
             "project": json.loads(references) if references else [],
             "untrusted_worker_checks": {
@@ -186,6 +189,10 @@ class _AttemptReconciler:
                 "observed": "completed_exit_0_debug_marker",
                 "partial": checks.partial,
                 "assertions": checks.cases,
+                **({
+                    "static_mentions": mentions,
+                    "scope": "仅为整段脚本静态提及的合同符号，不代表实际调用或逐条覆盖。",
+                } if mentions else {}),
                 "interpretation": (
                     "不可信断言摘要依次列出合同验收序号、场景、比较符与预期值形状，前两项由 Worker 选择。"
                     "project_result 指另一项目调用结果，partial 为 true 表示仅提取部分断言。"

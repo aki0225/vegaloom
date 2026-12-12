@@ -833,16 +833,23 @@ def test_legacy_acceptance_prompt_is_unchanged(material):
     )
 
 
-@pytest.mark.parametrize("case", ["valid", "drift", "wrong_operation", "unknown_condition"])
+@pytest.mark.parametrize("case", ["valid", "drift", "wrong_operation", "unknown_condition", "risk", "unmatched"])
 def test_first_review_only_receives_current_worker_checks(tmp_path: Path, case: str) -> None:
     import hashlib
 
     from vega.finish_runtime import FinishRuntime
-    from vega.worker_checks import CheckCollector
+    from vega.agent_change_contract import approve_change_contract
+    from vega.worker_checks import CheckCollector, contract_symbols
 
     repo = _repo(tmp_path / "repo")
     material = "显式材料仍可独立复核"
     (repo / "src/check.md").write_text(material, encoding="utf-8")
+    if case == "risk":
+        config = repo / ".vega.yaml"
+        config.write_text(config.read_text(encoding="utf-8") +
+                          "risk:\n  required_reviews:\n    - id: async-session\n"
+                          "      label: 人工复核\n      paths:\n        - src/one.py\n", encoding="utf-8")
+        _git(repo, "add", ".vega.yaml")
     _git(repo, "add", "src/check.md")
     _git(repo, "commit", "-m", "准备项目验收说明")
     workspace = tmp_path / "workspace"
@@ -850,7 +857,8 @@ def test_first_review_only_receives_current_worker_checks(tmp_path: Path, case: 
     runtime = SupervisorAgentRuntime(workspace)
     plan = _execution_plan()
     plan.work_items[0].likely_files.append("src/check.md")
-    started = runtime.start_change(repo, contract=_contract(), execution_plan=plan)
+    contract = _contract() if case == "unmatched" else _contract().model_copy(update={"acceptance": ["核对 read 返回值"]})
+    started = runtime.start_change(repo, contract=contract, execution_plan=plan)
     approved = runtime.approve(started.run_dir.name, actor="user")
 
     class Worker(_WorkerRunner):
@@ -864,6 +872,7 @@ def test_first_review_only_receives_current_worker_checks(tmp_path: Path, case: 
             operation = kwargs["execution_context"].execution_id
             collector = CheckCollector(
                 repo_path, "thread", "turn", "a" * 32 if case == "wrong_operation" else operation,
+                tuple(contract_symbols(approve_change_contract(contract, actor="user"))),
             )
             (repo_path / "src/one.py").write_text("value = 1\ndef read(): return value\n")
             label = "2:normal" if case == "unknown_condition" else "1:normal"
@@ -895,12 +904,18 @@ def test_first_review_only_receives_current_worker_checks(tmp_path: Path, case: 
     )
     result = adapter._run_once(approved.run_dir.name, timeout_seconds=60)
     assert reviewer.calls == worker.calls == 1
-    assert result.state.allowed_actions == ["repair", "replan", "human"]
+    if case == "risk":
+        assert result.state.phase == "needs_human" and result.state.allowed_actions == ["human"]
+    else:
+        assert result.state.allowed_actions == ["repair", "replan", "human"]
     prompt = reviewer.prompts[0]
-    assert ("断言摘要" in prompt) == (case == "valid")
-    assert ("completed_exit_0_debug_marker" in prompt) == (case == "valid")
+    has_checks = case in {"valid", "risk", "unmatched"}
+    assert ("static_mentions" in prompt) == (case in {"valid", "risk"})
+    assert bool(re.search(r"static_mentions[^\n]{1,22}\bread\b", prompt)) == (case in {"valid", "risk"})
+    assert ("断言摘要" in prompt) == has_checks
+    assert ("completed_exit_0_debug_marker" in prompt) == has_checks
     assert material in prompt
-    assert ("1:normal:Eq:int" in prompt) == (case == "valid")
+    assert ("1:normal:Eq:int" in prompt) == has_checks
     assert "VEGA_CHECK_V1" not in prompt and "from one import read" not in prompt
 
 

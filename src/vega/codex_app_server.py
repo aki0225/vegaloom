@@ -176,6 +176,7 @@ class _AppServerClient:
                 and self.invocation.sandbox == "workspace-write"):
             self.checks = CheckCollector(
                 Path(self.invocation.repo_path), self.thread_id, turn_id, self.invocation.worker_operation,
+                self.invocation.symbol_digests,
             )
         def mutation(session_state) -> None:
             current = session_state.handles[self.invocation.role_key]

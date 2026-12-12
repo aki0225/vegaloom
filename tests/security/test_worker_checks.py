@@ -200,3 +200,46 @@ assert (obj.read(), obj.attr is {other}) == ({{}}, True), "2:invariant"'''
     assert checks.cases == ("1:normal:Eq:dict[0]", "1:invariant:Is:project_result") + (
         () if checks.partial else ("2:invariant:Eq:tuple[2]",)
     )
+
+
+def test_static_mentions_only_include_public_contract_api(tmp_path, monkeypatch):
+    from vega.agent_change_contract import ChangeAuthorityEnvelope, ChangeContract, approve_change_contract
+    from vega.worker_checks import contract_symbols
+
+    contract = ChangeContract(
+        task_id="task", goal="检查 Reader.decode 和 strict_mode、_internal、api_key、clientSecret",
+        acceptance=["payload、LiteralOnly、LocalAlias、src/PathOnly.py、Unrelated、authorization 和 " + "A" * 33],
+        required_verification=["python -m OnlyCommand"],
+        authority_envelope=ChangeAuthorityEnvelope(allowed_paths=["src/**"]),
+    )
+    assert not contract_symbols(contract)
+    approved = approve_change_contract(contract, actor="user")
+    allowed = contract_symbols(approved)
+    assert not {"_internal", "api_key", "clientSecret", "PathOnly", "OnlyCommand", "authorization", "A" * 33} & set(allowed.values())
+    assert not contract_symbols(approved.model_copy(update={"goal": "changed"}))
+    collector = CheckCollector(tmp_path, "thread", "turn", "f" * 32, tuple(allowed))
+    params = _events(tmp_path, monkeypatch, """from example import Reader as LocalAlias
+from other import Unrelated
+obj = LocalAlias(strict_mode=True, api_key=0, clientSecret=0, authorization=0)
+assert obj.decode("LiteralOnly").payload == {}, "1:normal"
+assert obj.decode("x")._internal == 1, "2:boundary"
+assert obj.OnlyCommand().PathOnly == 1, "3:normal"
+assert obj.ScriptOnly() == 2, "4:normal" """)
+    collector.observe("item/started", params)
+    collector.observe("item/completed", _complete(params))
+    checks = collector.result
+    assert sorted(allowed[key] for key in checks.mentions) == ["Reader", "decode", "payload", "strict_mode"]
+    assert "ScriptOnly" not in checks.model_dump_json()
+
+
+def test_static_mentions_have_a_fixed_limit(tmp_path, monkeypatch):
+    from vega.agent_contract_support import canonical_digest
+
+    names = [f"method{i}" for i in range(12)] + ["X" * 33]
+    keys = tuple(canonical_digest({"symbol": name}) for name in names)
+    collector = CheckCollector(tmp_path, "thread", "turn", "e" * 32, keys)
+    params = _events(tmp_path, monkeypatch, "import example\nassert example." +
+                     "().".join(names) + '() == 0, "1:normal"')
+    collector.observe("item/started", params)
+    collector.observe("item/completed", _complete(params))
+    assert len(set(collector.result.mentions)) == 8

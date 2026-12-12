@@ -70,6 +70,7 @@ from .project_config import load_project_config
 from .run_lock import RunMutationLock
 from .run_utils import resolve_run_dir
 from .runner import Runner, RunnerResult
+from .worker_checks import contract_symbols
 
 
 class SupervisorAgentProviderAdapter:
@@ -245,6 +246,7 @@ class SupervisorAgentProviderAdapter:
             provider=self.provider,
             persistent_session=self.persistent_sessions,
             acceptance_count=len(change_context.contract.acceptance) if change_context else 0,
+            symbol_digests=tuple(contract_symbols(change_context.contract)) if change_context else (),
         )
         worker_name = runner_name(
             self.provider,

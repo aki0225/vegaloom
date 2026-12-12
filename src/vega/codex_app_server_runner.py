@@ -50,6 +50,7 @@ class CodexAppServerRunner:
         executable: str = "codex",
         isolate_session: bool = False,
         acceptance_count: int = 0,
+        symbol_digests: tuple[str, ...] = (),
         options: CodexExecOptions | None = None,
     ) -> None:
         self.run_dir = run_dir.resolve()
@@ -61,6 +62,7 @@ class CodexAppServerRunner:
         self.executable = executable
         self.isolate_session = isolate_session
         self.acceptance_count = acceptance_count
+        self.symbol_digests = symbol_digests
         self.options = options or CodexExecOptions()
 
     def run(
@@ -117,6 +119,7 @@ class CodexAppServerRunner:
                 approval_policy=approval_policy,
                 approvals_reviewer=approvals_reviewer,
                 worker_operation=operation,
+                symbol_digests=self.symbol_digests if operation else (),
                 approval_context_prefix=uuid4().hex,
                 output_schema=_strict_output_schema(self.output_schema),
                 model=self.options.model,
