@@ -8,6 +8,7 @@ from .agent_change_contract import (
     ChangeContract,
     ExecutionPlan,
     ExecutionWorkItem,
+    work_item_verification_commands,
 )
 from .agent_planning import (
     PLANNING_REPORT_ARTIFACT,
@@ -343,13 +344,10 @@ def _validate_verification_budget(
     items = proposal.execution_plan.work_items
     additional = proposal.execution_plan.additional_check_suggestions
     for index, item in enumerate(items):
-        commands = [*item.verification]
-        if index == len(items) - 1:
-            commands.extend(required)
-            commands.extend(additional)
-        elif not commands:
-            commands.extend(required)
-        command_count = len(dict.fromkeys(commands))
+        commands = work_item_verification_commands(
+            item, required, additional, is_final=index == len(items) - 1,
+        )
+        command_count = len(commands)
         if command_count > config.verification.max_commands:
             raise ValueError(
                 "verification："

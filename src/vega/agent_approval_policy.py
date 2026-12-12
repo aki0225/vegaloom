@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .approval_policy_config import bounded_approval_policy_digest
-from .agent_change_contract import ChangeContract, ExecutionPlan
+from .agent_change_contract import ChangeContract, ExecutionPlan, work_item_verification_commands
 from .project_config import (
     ProjectConfig,
     load_project_config,
@@ -313,13 +313,11 @@ def _verification_reasons(
         else []
     )
     for index, item in enumerate(execution_plan.work_items):
-        commands = list(item.verification)
-        if index == len(execution_plan.work_items) - 1:
-            commands.extend(contract.required_verification)
-            commands.extend(execution_plan.additional_checks)
-        elif not commands:
-            commands.extend(contract.required_verification)
-        if len(dict.fromkeys(commands)) > config.verification.max_commands:
+        commands = work_item_verification_commands(
+            item, contract.required_verification, execution_plan.additional_checks,
+            is_final=index == len(execution_plan.work_items) - 1,
+        )
+        if len(commands) > config.verification.max_commands:
             reasons.append(
                 f"{item.work_item_id} 的验证命令超过项目 max_commands"
             )
