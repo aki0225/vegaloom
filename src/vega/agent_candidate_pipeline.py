@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -38,9 +36,6 @@ from .agent_runtime_support import capture_bound_workspace
 from .finish_runtime import FinishRuntime
 from .loop_runtime import LoopAutomationRuntime
 from .models import LoopAutomationState
-from .tracked_workspace import collect_committed_diff
-from .worker_checks import contract_symbols
-from .workspace_check import capture_review_workspace
 
 
 @dataclass(frozen=True)
@@ -149,58 +144,6 @@ class _AttemptReconciler:
             )
         return None
 
-    def _checked_diff(self) -> str | None:
-        checks = self.executed.result.worker_checks
-        context = self.prepared.change_context
-        lease = self.executed.worker_record.lease
-        if not checks or not context:
-            return None
-        if (
-            checks.operation_id != self.executed.operation_id
-            or lease.status != "completed" or lease.returncode != 0
-            or lease.run_id != self.executed.child_dir.name
-            or any(int(case.split(":")[0]) > len(context.contract.acceptance) for case in checks.cases)
-        ):
-            return None
-        snapshot = capture_review_workspace(self.prepared.repo)
-        if snapshot.fingerprint != checks.fingerprint:
-            return None
-        return snapshot.unstaged_diff_sha256
-
-    def _with_checks(self, references: str, checked_diff: str | None) -> str:
-        if not checked_diff:
-            return references
-        checks = self.executed.result.worker_checks
-        candidate = self.candidate
-        assert checks and candidate and self.prepared.change_context
-        diff = collect_committed_diff(
-            self.prepared.repo, candidate.parent_sha, ["--binary", "--full-index"],
-            comparison_head_sha=candidate.candidate_sha,
-        )
-        if hashlib.sha256(diff.encode()).hexdigest() != checked_diff:
-            return references
-        allowed = contract_symbols(self.prepared.change_context.contract)
-        mentions = [name for key, name in allowed.items() if key in checks.mentions]
-        return json.dumps({
-            "project": json.loads(references) if references else [],
-            "untrusted_worker_checks": {
-                "operation_id": checks.operation_id,
-                "source": "codex.commandExecution",
-                "observed": "completed_exit_0_debug_marker",
-                "partial": checks.partial,
-                "assertions": checks.cases,
-                **({
-                    "static_mentions": mentions,
-                    "scope": "仅为整段脚本静态提及的合同符号，不代表实际调用或逐条覆盖。",
-                } if mentions else {}),
-                "interpretation": (
-                    "不可信断言摘要依次列出合同验收序号、场景、比较符与预期值形状，前两项由 Worker 选择。"
-                    "project_result 指另一项目调用结果，partial 为 true 表示仅提取部分断言。"
-                    "仅观察到工具退出 0 和调试标记，无法证明断言执行或业务通过。请独立判断，缺口仍须披露。"
-                ),
-            },
-        }, ensure_ascii=False)
-
     def _freeze_candidate(self) -> AgentRun | None:
         context = self.prepared.change_context
         if context is None:
@@ -208,7 +151,6 @@ class _AttemptReconciler:
         assert self.claim is not None
         try:
             supplement = read_acceptance_references(self.prepared, self.claim)
-            checked_diff = self._checked_diff()
             self.candidate = freeze_candidate_commit(
                 context.worktree,
                 expected_parent_sha=self.prepared.before.head_sha,
@@ -222,13 +164,13 @@ class _AttemptReconciler:
                 candidate=self.candidate,
             )
             self.pipeline.initialize_core(
-                replace(self.prepared, acceptance_supplement=self._with_checks(supplement, checked_diff)),
+                replace(self.prepared, acceptance_supplement=supplement),
                 self.executed.child_dir,
                 self.candidate,
             )
             if read_acceptance_references(self.prepared, self.claim) != supplement:
                 raise ValueError("验收材料在 Candidate 初始化期间发生变化")
-        except (OSError, ValueError, RuntimeError) as exc:
+        except (OSError, ValueError) as exc:
             return self._failure(
                 f"ChangeRun Candidate 无法进入 Core：{exc}",
                 external_side_effects=self.prepared.external_side_effects,

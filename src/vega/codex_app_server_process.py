@@ -29,8 +29,6 @@ class AppServerInvocation(BaseModel):
     sandbox: str
     approval_policy: str = "never"
     approvals_reviewer: str = "user"
-    worker_operation: str | None = None
-    symbol_digests: tuple[str, ...] = Field(default=(), max_length=128)
     approval_context_prefix: str | None = None
     output_schema: dict[str, Any] | None = None
     model: str | None = None

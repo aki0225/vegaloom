@@ -59,8 +59,6 @@ def worker_runner(
     *,
     provider: AgentProvider,
     persistent_session: bool,
-    acceptance_count: int = 0,
-    symbol_digests: tuple[str, ...] = (),
 ) -> Runner:
     require_worker_runner_permissions(run_dir, provider, persistent_session)
     if provider == "claude":
@@ -82,8 +80,6 @@ def worker_runner(
             contract_revision=state.contract_revision,
             plan_revision=state.execution_plan_revision,
             output_schema=WorkerClaim.model_json_schema(),
-            acceptance_count=acceptance_count,
-            symbol_digests=symbol_digests,
             options=config.runner.codex_exec.worker,
         )
     return CodexExecRunner(

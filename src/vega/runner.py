@@ -5,7 +5,7 @@ import shutil
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from .execution_control import (
@@ -25,9 +25,6 @@ from .redaction import redact_text
 from .worker_temp import prepare_single_writer_environment
 
 
-if TYPE_CHECKING:
-    from .worker_checks import WorkerChecks
-
 RunnerStatus = Literal["success", "error", "timed_out", "stopped", "skipped"]
 _JSONL_SANITIZATION_FAILURE_TYPES = {
     "vega.invalid_jsonl",
@@ -44,7 +41,6 @@ class RunnerResult:
     error: str | None = None
     command: list[str] | None = None
     termination_unconfirmed: bool = False
-    worker_checks: WorkerChecks | None = None
 
     def __post_init__(self) -> None:
         self.output = redact_text(self.output)

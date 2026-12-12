@@ -27,7 +27,6 @@ from .provider_session import (
 )
 from .redaction import redact_text
 from .runner import RunnerResult
-from .worker_checks import CHECK_PROMPT, WorkerChecks, session_digest
 
 
 _RESULT_TYPE = "vega.app_server_result"
@@ -49,8 +48,6 @@ class CodexAppServerRunner:
         output_schema: dict[str, Any] | None = None,
         executable: str = "codex",
         isolate_session: bool = False,
-        acceptance_count: int = 0,
-        symbol_digests: tuple[str, ...] = (),
         options: CodexExecOptions | None = None,
     ) -> None:
         self.run_dir = run_dir.resolve()
@@ -61,8 +58,6 @@ class CodexAppServerRunner:
         self.output_schema = output_schema
         self.executable = executable
         self.isolate_session = isolate_session
-        self.acceptance_count = acceptance_count
-        self.symbol_digests = symbol_digests
         self.options = options or CodexExecOptions()
 
     def run(
@@ -96,10 +91,6 @@ class CodexAppServerRunner:
             sandbox, approval_policy, approvals_reviewer = permissions_for_role(
                 self.run_dir, self.role_key, sandbox, self.isolate_session,
             )
-            operation = None
-            if self.acceptance_count and self.role_key == execution_context.step == "worker" and sandbox == "workspace-write":
-                operation = execution_context.execution_id
-                prompt += CHECK_PROMPT.format(count=min(self.acceptance_count, 99))
             prompt = self._prompt_with_pending_anchor(prompt)
             self._prepare_handle()
             prepared = True
@@ -118,8 +109,6 @@ class CodexAppServerRunner:
                 sandbox=sandbox,
                 approval_policy=approval_policy,
                 approvals_reviewer=approvals_reviewer,
-                worker_operation=operation,
-                symbol_digests=self.symbol_digests if operation else (),
                 approval_context_prefix=uuid4().hex,
                 output_schema=_strict_output_schema(self.output_schema),
                 model=self.options.model,
@@ -216,26 +205,9 @@ class CodexAppServerRunner:
         return RunnerResult(
             status="success",
             output=redact_text(message),
-            worker_checks=self._worker_checks(parsed, operation),
             error=None,
             command=command,
         )
-
-    def _worker_checks(self, parsed: dict[str, object], operation: str | None) -> WorkerChecks | None:
-        if not operation or "checks" not in parsed:
-            return None
-        try:
-            checks = WorkerChecks.model_validate_json(json.dumps(parsed["checks"]))
-            handle = load_provider_sessions(self.run_dir).handles["worker"]
-            if (handle.provider == "codex" and handle.role == "worker" and handle.owner == "vega" and handle.lifecycle == "idle" and handle.permissions_verified
-                    and handle.sandbox == "workspace-write" and handle.thread_id and handle.last_turn_id
-                    and handle.work_item_id == self.work_item_id and handle.contract_revision == self.contract_revision
-                    and handle.plan_revision == self.plan_revision and checks.operation_id == operation
-                    and checks.session == session_digest(handle.thread_id, handle.last_turn_id)):
-                return checks
-        except (KeyError, OSError, ValueError):
-            return None
-        return None
 
     def _global_args(self) -> list[str]:
         if self.options.profile:

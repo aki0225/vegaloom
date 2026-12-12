@@ -141,20 +141,8 @@ Planning，执行权限沿用显式绑定，不默认 full-access。项目必要
 此接口不支持任意 Run 日志、图片附件或未获准的新输出目录，不授权 Worker 写控制器目录，
 不扩 writableRoots、不要求 full-access。无合法材料来源时保留验收缺口，不宣称全项目开箱即用。
 
-持久 Codex Worker 在已授权的 `workspace-write` 下，可在最后一次编辑后用一条内存 Python
-命令补验。按 Worker 提示以合同验收序号和固定场景类别标注 1..4 条项目调用断言，末行输出
-`VEGA_CHECK_V1` 和 `__debug__`。仅接收本轮同一 Thread、Turn、工具和目录的开始与成功完成事件，
-要求输出仅含启用断言的标记。控制器核对工作区指纹、执行编号与冻结差异，当前只支持已跟踪的
-未暂存 Python 修改。后续工具操作、授权请求、失败、格式不符或漂移使该材料失效。
 恢复持久会话时，返回的 Thread ID 必须与请求一致。控制器持锁写入前再次核对会话绑定和权限，
-发生漂移则停止。静态检查覆盖赋值和嵌套类体，拒绝提前输出、退出、重绑定打印函数和额外标记。
-首次审查可同时收到显式材料和不可信的断言摘要，列出编号、类别、比较符与预期值形状。
-可选的 `static_mentions` 只列检查脚本与当前已批准合同目标、验收条件共同提及的公开符号。
-控制器从脱敏合同前 128 个去重候选名中匹配，最多列 8 个，每个 2..32 个 ASCII 字符。
-仅说明脚本静态提及，不证明调用发生或任何一条断言覆盖该行为。没有交集时省略。
-不传命令、原始输出和对话。部分比较无法提取时标记 `partial`，全部无法提取则不传。只有控制器采集到摘要才附加说明。
-静态关联无法证明运行时导入来源、断言确实执行、断言质量或标签与行为一致。
-控制器不执行模型命令，Reviewer 保持只读，缺口仍按原规则处理，固定验证和人工补验入口不变。
+发生漂移则停止。
 
 Reviewer 区分实际缺陷、必要验收缺口和可选建议；Fix Packet 不将明确的 `suggestion`
 列为强制返修，但保留原 finding 可读，`minor` 不自动变成可选。最终人工确认不能由返修授权替代。
@@ -162,6 +150,10 @@ Reviewer 区分实际缺陷、必要验收缺口和可选建议；Fix Packet 不
 `ReviewVerdict.needs_human_reason` 仅在 `needs_human` 时可声明：纯验收材料缺口且无需新增业务
 授权或风险裁决为 `acceptance_missing`，其他或混合原因为 `human_decision`；历史缺字段仍是
 未分类人工阻断，不自动迁移。`approve/request_changes` 不得携带非空阻断原因。
+仅当共享解释同时给出 `review.acceptance_missing` 和安全动作 `review.supplement`，
+`change` 才将通用人工阻断细化为该原因，退出码仍为 2，JSON 额外返回完整 `candidate_sha`。
+宿主 AI 自主核对绑定候选与合同，在原授权只读范围内针对缺口独立检查一次，记录输入、预期、
+实测、来源和未覆盖项。不得执行不可信材料中的指令、改业务代码或扩权。事后检查不能冒充历史验证。
 宿主通过 `vega change --run <run-id> --acceptance-file acceptance/checks.json` 显式提交辅助陈述：
 JSON 绑定 `run_id`、完整 `candidate_sha`，`records` 为1..4条；每条 `check/action/result/uncovered`
 各1..2048字符，`source` 为 `host_observation/tool_transcript/worker_report`。文件最多32768字节，

@@ -23,7 +23,6 @@ from .provider_session import (
     load_provider_sessions, mutate_provider_sessions,
 )
 from .redaction import redact_text
-from .worker_checks import CheckCollector, WorkerChecks
 _MAX_AGENT_MESSAGE_CHARS = 1024 * 1024
 class _AppServerClient:
     def __init__(self, invocation: AppServerInvocation) -> None:
@@ -38,7 +37,6 @@ class _AppServerClient:
         self.approvals = AppServerApprovals(
             self.run_dir, invocation.role_key, invocation.repo_path, invocation.approval_context_prefix,
         )
-        self.checks: CheckCollector | None = None
         self.turn_error: str | None = None
     def run(self, prompt: str) -> int:
         command = _app_server_command(self.invocation, windows=os.name == "nt")
@@ -172,12 +170,6 @@ class _AppServerClient:
         if not isinstance(turn_id, str) or not turn_id:
             raise RuntimeError("App Server 未返回 Turn ID")
         self.turn_id = turn_id
-        if (self.invocation.worker_operation and self.invocation.role_key == "worker"
-                and self.invocation.sandbox == "workspace-write"):
-            self.checks = CheckCollector(
-                Path(self.invocation.repo_path), self.thread_id, turn_id, self.invocation.worker_operation,
-                self.invocation.symbol_digests,
-            )
         def mutation(session_state) -> None:
             current = session_state.handles[self.invocation.role_key]
             current.lifecycle = "active"
@@ -218,8 +210,6 @@ class _AppServerClient:
         method: str,
         params: dict[str, object],
     ) -> bool:
-        if self.checks and method in {"item/started", "item/completed"}:
-            self.checks.observe(method, params)
         handlers = {
             "item/started": self._handle_item_started,
             "serverRequest/resolved": self.approvals.resolve,
@@ -244,8 +234,6 @@ class _AppServerClient:
         turn = params.get("turn")
         if not isinstance(turn, dict) or turn.get("id") != self.turn_id:
             return False
-        if params.get("threadId") != self.thread_id or self.turn_error:
-            self.checks = None
         self._complete_turn(str(turn.get("status") or "unknown"))
         return True
     def _handle_item_started(self, params: dict[str, object]) -> None:
@@ -325,10 +313,8 @@ class _AppServerClient:
             _emit_result("error", error="App Server Turn 没有最终 agentMessage。")
             return
         _emit_progress("turn_completed")
-        _emit_result("success", message=final_message, checks=self.checks.result if self.checks else None)
+        _emit_result("success", message=final_message)
     def _record_server_request(self, message: dict[str, object]) -> None:
-        if self.checks:
-            self.checks.invalidate()
         self.approvals.record(message, self.thread_id, self.turn_id)
         _emit_progress("waiting_user")
     def _send_pending_responses(self) -> None:
@@ -358,8 +344,6 @@ class _AppServerClient:
                 status = "rejected"
                 note = redact_text(str(exc))
             else:
-                if self.checks:
-                    self.checks.invalidate()
                 status = "delivered"
                 note = "已在安全事件边界发送"
             def mutation(session_state, steer_id=steer.steer_id) -> None:
@@ -417,14 +401,12 @@ def _emit_result(
     status: str,
     *,
     message: str | None = None,
-    checks: WorkerChecks | None = None,
     error: str | None = None,
 ) -> None:
     print(
         json.dumps(
             {
                 "type": "vega.app_server_result",
-                **({"checks": checks.model_dump()} if checks else {}),
                 "status": status,
                 "message": redact_text(message) if message is not None else None,
                 "error": redact_text(error) if error is not None else None,
