@@ -1,5 +1,7 @@
-"""Loop 文本产物的脱敏写入与可信字节复制。"""
+"""Loop 文本产物的读写、摘要与门禁报告解析。"""
 
+import hashlib
+import json
 from pathlib import Path
 
 from .redaction import redact_text
@@ -24,3 +26,69 @@ def copy_if_exists(source: Path, target: Path, *, preserve_bytes: bool = False) 
             target,
             source.read_text(encoding="utf-8", errors="replace"),
         )
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def read_artifact_text(path: Path, prefix: str, issues: list[str]) -> str | None:
+    if not path.is_file():
+        issues.append(f"{prefix}_missing")
+        return None
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        issues.append(f"{prefix}_unreadable")
+        return ""
+
+
+def read_gate_texts(
+    result_path: Path,
+    report_path: Path,
+    result_hash: object,
+    report_hash: object,
+    gate: str,
+    issues: list[str],
+) -> tuple[str | None, str | None]:
+    result = read_artifact_text(result_path, f"{gate}_result", issues)
+    report = read_artifact_text(report_path, f"{gate}_report", issues)
+    for kind, text, expected in (("result", result, result_hash), ("report", report, report_hash)):
+        if not expected:
+            issues.append(f"{gate}_{kind}_hash_missing")
+        elif expected != sha256_text(text or ""):
+            issues.append(f"{gate}_{kind}_hash_mismatch")
+    return result, report
+
+
+def parse_gate_json(text: str | None, prefix: str, issues: list[str]) -> dict[str, object] | None:
+    if text is None:
+        return None
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        issues.append(f"{prefix}_invalid_json")
+        return None
+    if not isinstance(payload, dict):
+        issues.append(f"{prefix}_schema_invalid")
+        return None
+    return payload
+
+
+def parse_gate_report(
+    text: str | None, start: str, end: str, prefix: str, issues: list[str],
+) -> dict[str, object] | None:
+    if text is None:
+        return None
+    if text.count(start) != 1:
+        issues.append(f"{prefix}_missing")
+        return None
+    binding, marker, _ = text.partition(start)[2].partition(end)
+    if not marker:
+        issues.append(f"{prefix}_invalid")
+        return None
+    return parse_gate_json(binding, prefix, issues)
+
+
+def matches_gate_integer(value: object, expected: int) -> bool:
+    return type(value) is int and value == expected

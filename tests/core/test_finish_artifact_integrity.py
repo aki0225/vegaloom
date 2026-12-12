@@ -11,8 +11,11 @@ import vega.loop_evidence as goal_evidence
 from vega.finish_runtime import FinishRuntime
 from vega.gate_runtime import render_gate_report
 from vega.loop_runtime import LoopAutomationRuntime, run_loop_eval
-from vega.models import BriefInput, GateResult
-from vega.risk_gate_evidence import render_risk_gate_report_binding, sha256_text
+from vega.models import BriefInput, GateResult, LoopIterationState
+from vega.risk_gate_evidence import (
+    render_risk_gate_report_binding, sha256_text, validate_iteration_risk_gate_artifacts,
+)
+from vega.scope_gate import validate_iteration_scope_gate_artifacts
 from vega.runner import RunnerResult
 
 
@@ -338,6 +341,80 @@ def test_risk_gate_report_binding_must_match_source_and_iteration(
     assert summary["finish_status"] == "needs_human"
     assert summary["artifact_integrity"]["valid"] is False
     assert f"iteration_01_{expected_issue}" in summary["artifact_integrity"]["issues"]
+
+
+@pytest.mark.parametrize("phase", ["pre_verification", "post_verification", "pre_review", None])
+def test_gate_binding_requires_integer_identity_and_nonempty_result(tmp_path, phase):
+    _, _, run_dir = _create_successful_loop(tmp_path, verify=False)
+    iteration = LoopIterationState.model_validate(_read_json(run_dir / "state.json")["iterations"][0])
+    directory = run_dir / "iterations" / "01"
+    gate = "scope_gate" if phase else "risk_gate"
+    name = gate if phase in (None, "pre_verification") else f"{gate}_{phase}"
+
+    def validate():
+        if phase:
+            return validate_iteration_scope_gate_artifacts(directory, iteration, phase=phase)
+        return validate_iteration_risk_gate_artifacts(directory, iteration)
+
+    assert validate().valid
+    for artifact, suffix in (("result", "json"), ("report", "md")):
+        path = directory / f"{name.replace('_', '-')}-{artifact}.{suffix}"
+        original = path.read_text(encoding="utf-8")
+        for field in ("schema_version", "iteration"):
+            for value in ("true", "1.0", '"1"', None):
+                key = f'"{field}": 1'
+                text = original.replace(key, f'"{field}": {value}') if value else original.replace(key + ",", "")
+                assert text != original
+                path.write_text(text, encoding="utf-8")
+                setattr(iteration, f"{name}_{artifact}_sha256", sha256_text(text))
+                integrity = validate()
+                assert not integrity.valid
+                assert any(
+                    "schema" in issue or "iteration_mismatch" in issue for issue in integrity.issues
+                ), integrity.issues
+        path.write_text(original, encoding="utf-8")
+        setattr(iteration, f"{name}_{artifact}_sha256", sha256_text(original))
+        assert validate().valid
+
+    (directory / f"{name.replace('_', '-')}-result.json").write_bytes(b"")
+    setattr(iteration, f"{name}_result_sha256", sha256_text(""))
+    assert f"{gate}_result_invalid_json" in validate().issues
+
+
+def test_gate_trace_rejects_corruption_and_conflicting_outcomes(tmp_path):
+    _, _, run_dir = _create_successful_loop(tmp_path, verify=True)
+    iteration = LoopIterationState.model_validate(_read_json(run_dir / "state.json")["iterations"][0])
+    directory = run_dir / "iterations" / "01"
+    trace = run_dir / "trace.jsonl"
+    original = trace.read_bytes()
+
+    def scope():
+        return validate_iteration_scope_gate_artifacts(
+            directory, iteration, phase="pre_review", trace_path=trace, required=True,
+        )
+
+    def risk():
+        return validate_iteration_risk_gate_artifacts(directory, iteration, trace_path=trace)
+
+    assert scope().valid and risk().valid
+    for extra in (
+        b"[]", b"\xff", b'{"event": []}', b'{"event":"risk_gate_finished","iteration":"1"}',
+        b'{"event":"scope_gate_failed","iteration":1,"schema_version":true}',
+        b'{"event":"worker_finished"}', b'{"event":"verification_finished","iteration":1.0}',
+    ):
+        trace.write_bytes(original + extra + b"\n")
+        assert "scope_gate_trace_invalid" in scope().issues
+        assert "risk_gate_trace_invalid" in risk().issues
+    events = [json.loads(line) for line in original.splitlines()]
+    for name in ("worker_finished", "verification_finished", "reflect_finished", "review_started",
+                 "scope_gate_finished", "risk_gate_finished"):
+        changed = [{**row, "iteration": True} if row["event"] == name else row for row in events]
+        trace.write_text("".join(json.dumps(row) + "\n" for row in changed), encoding="utf-8")
+        assert not (risk() if name == "risk_gate_finished" else scope()).valid
+    trace.write_bytes(original + b'{"event":"risk_gate_failed","iteration":1}\n')
+    assert "risk_gate_trace_event_duplicate" in risk().issues
+    iteration.risk_gate_status = "failed"
+    assert "risk_gate_trace_event_duplicate" in risk().issues
 
 
 def test_risk_gate_recomputation_rejects_fully_synchronized_semantic_downgrade(

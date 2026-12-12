@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 from collections.abc import Callable
@@ -9,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .brief_runtime import read_acceptance_supplement
+from .loop_artifact_io import read_artifact_text, sha256_text as sha256_text
 from .runtime_workspace import capture_runtime_workspace
 from .workspace_check import ReviewWorkspaceSnapshot
 
@@ -94,10 +94,6 @@ def sha256_json(payload: Any) -> str:
     return sha256_text(serialized)
 
 
-def sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def validate_text_artifact_hash(
     path: Path,
     evidence: dict[str, Any],
@@ -105,15 +101,7 @@ def validate_text_artifact_hash(
     issue_prefix: str,
     issues: list[str],
 ) -> str:
-    if not path.is_file():
-        issues.append(f"{issue_prefix}_missing")
-        text = ""
-    else:
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            issues.append(f"{issue_prefix}_unreadable")
-            text = ""
+    text = read_artifact_text(path, issue_prefix, issues) or ""
     if str(evidence.get(hash_key) or "") != sha256_text(text):
         issues.append(f"{issue_prefix}_hash_mismatch")
     return text

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +9,13 @@ import unicodedata
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .comparison_binding import scope_gate_comparison_issues
+from .loop_artifact_io import (
+    matches_gate_integer,
+    parse_gate_json,
+    parse_gate_report,
+    read_gate_texts,
+    sha256_text as _sha256_text,
+)
 from .models import LoopIterationState, ScopeGateViolation
 from .project_config import ScopeConfig, scope_policy_sha256
 from .redaction import redact_text
@@ -23,7 +29,7 @@ from .scope_gate_reporting import (
     REPORT_BINDING_START,
     render_scope_gate_report as _render_scope_gate_report,
 )
-from .trace import TraceWriter
+from .trace import TraceWriter, read_gate_trace_binding
 from .workspace_check import capture_tracked_scope_snapshot
 
 SCOPE_GATE_RESULT_ARTIFACT = "scope-gate-result.json"
@@ -388,25 +394,19 @@ def validate_iteration_scope_gate_artifacts(
         return _integrity(issues, evaluated=False)
 
     issues: list[str] = []
-    result_text = _read_text(result_path, "scope_gate_result", issues)
-    report_text = _read_text(report_path, "scope_gate_report", issues)
-    _validate_hash(
-        result_text,
-        state_fields["result_sha256"],
-        "scope_gate_result",
-        issues,
+    result_text, report_text = read_gate_texts(
+        result_path, report_path, state_fields["result_sha256"], state_fields["report_sha256"],
+        "scope_gate", issues,
     )
-    _validate_hash(
-        report_text,
-        state_fields["report_sha256"],
-        "scope_gate_report",
-        issues,
+    payload = parse_gate_json(result_text, "scope_gate_result", issues)
+    report_binding = parse_gate_report(
+        report_text, REPORT_BINDING_START, REPORT_BINDING_END, "scope_gate_report_binding", issues,
     )
-    payload = _load_json_object(result_text, issues)
-    report_binding = _load_report_binding(report_text, report_path, issues)
     if payload is None:
         return _integrity(issues, evaluated=True)
 
+    if not matches_gate_integer(payload.get("schema_version"), 1):
+        issues.append("scope_gate_result_schema_invalid")
     try:
         result = ScopeGateResult.model_validate(payload)
     except ValidationError:
@@ -415,7 +415,7 @@ def validate_iteration_scope_gate_artifacts(
 
     if result.status != state_fields["status"]:
         issues.append("scope_gate_status_mismatch")
-    if result.iteration != iteration.iteration:
+    if not matches_gate_integer(payload.get("iteration"), iteration.iteration):
         issues.append("scope_gate_iteration_mismatch")
     if result.phase != phase:
         issues.append("scope_gate_phase_mismatch")
@@ -434,19 +434,7 @@ def validate_iteration_scope_gate_artifacts(
             comparison_paths,
         )
     )
-    if result.changed_files != state_fields["changed_files"]:
-        issues.append("scope_gate_changed_files_mismatch")
-    if _violations_payload(result.violations) != _violations_payload(state_fields["violations"]):
-        issues.append("scope_gate_violations_mismatch")
-    if result.status == "skipped" and (result.allowed_paths or result.forbidden_paths):
-        issues.append("scope_gate_skipped_with_rules")
-    if result.status == "success" and (result.violations or result.failure_code):
-        issues.append("scope_gate_success_result_inconsistent")
-    if result.status == "failed" and not (result.violations or result.failure_code):
-        issues.append("scope_gate_failure_reason_missing")
-    if result.status == "failed" and downstream_started:
-        issues.append("scope_gate_failure_bypassed")
-
+    _validate_scope_outcome(result, state_fields, downstream_started, issues)
     _validate_report_binding(report_binding, iteration, phase, state_fields, issues)
     _validate_trace_binding(
         trace_path,
@@ -469,6 +457,26 @@ def validate_iteration_scope_gate_artifacts(
     return _integrity(issues, evaluated=True, result=result)
 
 
+def _validate_scope_outcome(
+    result: ScopeGateResult,
+    state_fields: dict[str, object],
+    downstream_started: bool,
+    issues: list[str],
+) -> None:
+    if result.changed_files != state_fields["changed_files"]:
+        issues.append("scope_gate_changed_files_mismatch")
+    if _violations_payload(result.violations) != _violations_payload(state_fields["violations"]):
+        issues.append("scope_gate_violations_mismatch")
+    if result.status == "skipped" and (result.allowed_paths or result.forbidden_paths):
+        issues.append("scope_gate_skipped_with_rules")
+    if result.status == "success" and (result.violations or result.failure_code):
+        issues.append("scope_gate_success_result_inconsistent")
+    if result.status == "failed" and not (result.violations or result.failure_code):
+        issues.append("scope_gate_failure_reason_missing")
+    if result.status == "failed" and downstream_started:
+        issues.append("scope_gate_failure_bypassed")
+
+
 def _safe_machine_paths(paths: list[str]) -> tuple[list[str], bool]:
     safe_paths: list[str] = []
     redacted = False
@@ -476,7 +484,7 @@ def _safe_machine_paths(paths: list[str]) -> tuple[list[str], bool]:
         safe_path = redact_text(path)
         if safe_path != path:
             redacted = True
-            safe_path = f"<redacted-path-{hashlib.sha256(path.encode('utf-8')).hexdigest()[:16]}>"
+            safe_path = f"<redacted-path-{_sha256_text(path)[:16]}>"
         safe_paths.append(safe_path)
     return safe_paths, redacted
 
@@ -578,71 +586,6 @@ def _downstream_started(iteration: LoopIterationState, phase: ScopeGatePhase) ->
     )
 
 
-def _read_text(path: Path, prefix: str, issues: list[str]) -> str:
-    if not path.is_file():
-        issues.append(f"{prefix}_missing")
-        return ""
-    try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        issues.append(f"{prefix}_unreadable")
-        return ""
-
-
-def _validate_hash(
-    text: str,
-    expected_hash: str | None,
-    prefix: str,
-    issues: list[str],
-) -> None:
-    if not expected_hash:
-        issues.append(f"{prefix}_hash_missing")
-    elif expected_hash != _sha256_text(text):
-        issues.append(f"{prefix}_hash_mismatch")
-
-
-def _load_json_object(text: str, issues: list[str]) -> dict[str, object] | None:
-    if not text:
-        return None
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        issues.append("scope_gate_result_invalid_json")
-        return None
-    if not isinstance(payload, dict):
-        issues.append("scope_gate_result_schema_invalid")
-        return None
-    return payload
-
-
-def _load_report_binding(
-    report_text: str,
-    report_path: Path,
-    issues: list[str],
-) -> dict[str, object] | None:
-    if not report_text:
-        if report_path.is_file():
-            issues.append("scope_gate_report_binding_missing")
-        return None
-    if report_text.count(REPORT_BINDING_START) != 1:
-        issues.append("scope_gate_report_binding_missing")
-        return None
-    start = report_text.find(REPORT_BINDING_START) + len(REPORT_BINDING_START)
-    end = report_text.find(REPORT_BINDING_END, start)
-    if end < 0:
-        issues.append("scope_gate_report_binding_invalid")
-        return None
-    try:
-        payload = json.loads(report_text[start:end])
-    except json.JSONDecodeError:
-        issues.append("scope_gate_report_binding_invalid_json")
-        return None
-    if not isinstance(payload, dict):
-        issues.append("scope_gate_report_binding_schema_invalid")
-        return None
-    return payload
-
-
 def _validate_report_binding(
     binding: dict[str, object] | None,
     iteration: LoopIterationState,
@@ -652,11 +595,11 @@ def _validate_report_binding(
 ) -> None:
     if binding is None:
         return
-    if binding.get("schema_version") != 1:
+    if not matches_gate_integer(binding.get("schema_version"), 1):
         issues.append("scope_gate_report_binding_schema_unsupported")
     if binding.get("status") != state_fields["status"]:
         issues.append("scope_gate_report_status_mismatch")
-    if binding.get("iteration") != iteration.iteration:
+    if not matches_gate_integer(binding.get("iteration"), iteration.iteration):
         issues.append("scope_gate_report_iteration_mismatch")
     if binding.get("phase") != phase:
         issues.append("scope_gate_report_phase_mismatch")
@@ -674,36 +617,12 @@ def _validate_trace_binding(
     *,
     required: bool,
 ) -> None:
-    if trace_path is None:
+    binding = read_gate_trace_binding(
+        trace_path, "scope_gate", iteration.iteration, result.status, issues, phase=phase,
+    )
+    if binding is None:
         return
-    if not trace_path.is_file():
-        issues.append("scope_gate_trace_missing")
-        return
-    try:
-        events = [
-            json.loads(line)
-            for line in trace_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-    except (OSError, json.JSONDecodeError):
-        issues.append("scope_gate_trace_invalid")
-        return
-    expected_event = "scope_gate_failed" if result.status == "failed" else "scope_gate_finished"
-    matching_events = [
-        event
-        for event in events
-        if isinstance(event, dict)
-        and event.get("event") == expected_event
-        and event.get("iteration") == iteration.iteration
-        and event.get("phase") == phase
-    ]
-    if not matching_events:
-        issues.append("scope_gate_trace_event_missing")
-        return
-    if len(matching_events) != 1:
-        issues.append("scope_gate_trace_event_duplicate")
-        return
-    event = matching_events[0]
+    events, event = binding
     if event.get("status") != state_fields["status"]:
         issues.append("scope_gate_trace_status_mismatch")
     if event.get("result_sha256") != state_fields["result_sha256"]:
@@ -723,108 +642,46 @@ def _validate_trace_binding(
 
 
 def _validate_trace_phase_order(
-    events: list[object],
+    events: list[dict[str, object]],
     iteration: LoopIterationState,
     phase: ScopeGatePhase,
     issues: list[str],
 ) -> None:
-    phase_indices: dict[str, list[int]] = {
-        "pre_verification": [],
-        "post_verification": [],
-        "pre_review": [],
-    }
-    for index, event in enumerate(events):
-        if not isinstance(event, dict) or event.get("iteration") != iteration.iteration:
-            continue
-        event_phase = event.get("phase")
-        if (
-            isinstance(event_phase, str)
-            and event_phase in phase_indices
-            and event.get("event") in {"scope_gate_finished", "scope_gate_failed"}
-        ):
-            phase_indices[event_phase].append(index)
-    required_phases = {
-        "pre_verification": ["pre_verification"],
-        "post_verification": ["pre_verification", "post_verification"],
-        "pre_review": ["pre_verification", "post_verification", "pre_review"],
-    }[phase]
-    if any(len(phase_indices[item]) != 1 for item in required_phases):
-        issues.append("scope_gate_trace_phase_order_invalid")
-        return
-    indices = [phase_indices[item][0] for item in required_phases]
-    if indices != sorted(indices):
+    phases = ["pre_verification", "post_verification", "pre_review"]
+    required = phases[:phases.index(phase) + 1]
+    current = [event for event in events if event.get("iteration") == iteration.iteration]
+    gates = [
+        (index, event.get("phase"))
+        for index, event in enumerate(current)
+        if event["event"] in ("scope_gate_finished", "scope_gate_failed")
+        and event.get("phase") in required
+    ]
+    if [name for _, name in gates] != required:
         issues.append("scope_gate_trace_phase_order_invalid")
         return
 
-    pre_index = phase_indices["pre_verification"][0]
-    current_index = phase_indices[phase][0]
+    # 每个必需的父事件只能出现一次，并且必须落在对应门禁之间。
+    parents: dict[str, tuple[int, int]] = {}
+    pre = gates[0][0]
     if iteration.worker_status == "success":
-        worker_indices = _trace_event_indices(
-            events,
-            iteration.iteration,
-            "worker_finished",
-        )
-        if len(worker_indices) != 1 or worker_indices[0] >= pre_index:
-            issues.append("scope_gate_trace_parent_order_invalid")
-            return
-    if phase in {"post_verification", "pre_review"} and iteration.verification_status in {
-        "passed",
-        "failed",
-    }:
-        verification_indices = _trace_event_indices(
-            events,
-            iteration.iteration,
-            "verification_finished",
-        )
-        post_index = phase_indices["post_verification"][0]
-        if (
-            len(verification_indices) != 1
-            or not pre_index < verification_indices[0] < post_index
-        ):
-            issues.append("scope_gate_trace_parent_order_invalid")
-            return
+        parents["worker_finished"] = (-1, pre)
+    if len(gates) >= 2 and iteration.verification_status in {"passed", "failed"}:
+        parents["verification_finished"] = (pre, gates[1][0])
     if phase == "pre_review":
-        post_index = phase_indices["post_verification"][0]
-        reflect_indices = _trace_event_indices(
-            events,
-            iteration.iteration,
-            "reflect_finished",
-        )
-        if (
-            iteration.reflect_run is not None
-            and (
-                len(reflect_indices) != 1
-                or not post_index < reflect_indices[0] < current_index
-            )
-        ):
-            issues.append("scope_gate_trace_parent_order_invalid")
-            return
+        review = gates[2][0]
+        if iteration.reflect_run is not None:
+            parents["reflect_finished"] = (gates[1][0], review)
         if (
             iteration.reviewer_status != "skipped"
             or iteration.review_run is not None
             or iteration.verdict is not None
         ):
-            review_indices = _trace_event_indices(
-                events,
-                iteration.iteration,
-                "review_started",
-            )
-            if len(review_indices) != 1 or review_indices[0] <= current_index:
-                issues.append("scope_gate_trace_parent_order_invalid")
-
-
-def _trace_event_indices(
-    events: list[object],
-    iteration: int,
-    event_name: str,
-) -> list[int]:
-    return [
-        index
-        for index, event in enumerate(events)
-        if isinstance(event, dict)
-        and event.get("iteration") == iteration
-        and event.get("event") == event_name
-    ]
+            parents["review_started"] = (review, len(current))
+    for name, (lower, upper) in parents.items():
+        indices = [index for index, event in enumerate(current) if event["event"] == name]
+        if len(indices) != 1 or not lower < indices[0] < upper:
+            issues.append("scope_gate_trace_parent_order_invalid")
+            return
 
 
 def _validate_recomputed_result(
@@ -894,10 +751,6 @@ def _result_semantics(result: ScopeGateResult) -> tuple[object, ...]:
 
 def _violations_payload(violations: list[ScopeGateViolation]) -> list[dict[str, object]]:
     return [violation.model_dump(mode="json") for violation in violations]
-
-
-def _sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _integrity(

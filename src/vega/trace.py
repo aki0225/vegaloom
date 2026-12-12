@@ -45,6 +45,57 @@ def read_trace_items(trace_path: Path) -> list[dict[str, Any]]:
     return items
 
 
+def _valid_gate_trace_item(item: dict[str, Any]) -> bool:
+    event = item.get("event")
+    if not isinstance(event, str) or not event.strip():
+        return False
+    if event not in {
+        "scope_gate_finished", "scope_gate_failed", "risk_gate_finished", "risk_gate_failed",
+        "worker_finished", "verification_finished", "reflect_finished", "review_started",
+    }:
+        return True
+    # 现行 Trace 事件不要求版本字段；若带版本，不接受隐式数值转换。
+    version = item.get("schema_version", 1)
+    iteration = item.get("iteration")
+    return type(version) is int and version == 1 and type(iteration) is int and iteration > 0
+
+
+def read_gate_trace_binding(
+    path: Path | None, gate: str, iteration: int, status: str, issues: list[str],
+    *, phase: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
+    if path is None:
+        return None
+    if not path.is_file():
+        issues.append(f"{gate}_trace_missing")
+        return None
+    try:
+        events = read_trace_items(path)
+        if not all(_valid_gate_trace_item(item) for item in events):
+            raise ValueError("门禁 Trace 事件身份无效")
+    except (OSError, ValueError):
+        issues.append(f"{gate}_trace_invalid")
+        return None
+
+    outcomes = (f"{gate}_finished", f"{gate}_failed")
+    matches = [
+        item for item in events
+        if item["event"] in outcomes and item.get("iteration") == iteration
+        and (phase is None or item.get("phase") == phase)
+    ]
+    expected = f"{gate}_failed" if status == "failed" else f"{gate}_finished"
+    expected_count = sum(item["event"] == expected for item in matches)
+    if not expected_count:
+        issues.append(f"{gate}_trace_event_missing")
+    elif expected_count > 1 or (phase is None and len(matches) > 1):
+        issues.append(f"{gate}_trace_event_duplicate")
+    elif len(matches) > 1:
+        issues.append("scope_gate_trace_phase_order_invalid")
+    else:
+        return events, matches[0]
+    return None
+
+
 def active_run_finished_indices(
     items: list[dict[str, Any]],
     *,
