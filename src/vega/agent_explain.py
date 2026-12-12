@@ -418,13 +418,19 @@ def _decision_explanation(
 def _checkpoint_explanation(
     state: AgentState, status: dict[str, object], checkpoint: AgentCheckpoint
 ) -> AgentExplanation:
-    outcome: ExplanationOutcome = (
-        "attention_required"
-        if state.phase == "needs_human"
-        else "ready"
-        if state.phase == "ready"
-        else "in_progress"
-    )
+    outcome: ExplanationOutcome = "in_progress"
+    if state.phase == "needs_human":
+        outcome = "attention_required"
+    elif state.phase == "ready":
+        outcome = "ready"
+    actions = _safe_actions(state, status, fallback=list(checkpoint.pending_actions))
+    facts = [
+        f"Checkpoint 状态为 {checkpoint.status}",
+        f"外部副作用为 {checkpoint.external_side_effects}",
+    ]
+    if command := status.get("resume_command"):
+        actions.insert(0, "run.resume")
+        facts.append(f"本机恢复命令：{command}")
     return _explanation(
         state,
         phase=state.phase,
@@ -433,11 +439,8 @@ def _checkpoint_explanation(
         source="checkpoint",
         actor="运行 Checkpoint",
         reason=checkpoint.reason,
-        facts=[
-            f"Checkpoint 状态为 {checkpoint.status}",
-            f"外部副作用为 {checkpoint.external_side_effects}",
-        ],
-        safe_actions=_safe_actions(state, status, fallback=list(checkpoint.pending_actions)),
+        facts=facts,
+        safe_actions=actions,
         evidence_refs=_checkpoint_refs(state, checkpoint),
     )
 

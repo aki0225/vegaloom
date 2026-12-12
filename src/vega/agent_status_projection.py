@@ -85,6 +85,7 @@ def build_agent_status_projection(
     *,
     workspace_capture: tuple[ReviewWorkspaceSnapshot | None, str | None] | None = None,
     repo_path: str | None = None,
+    metadata: dict[str, object] | None = None,
 ) -> AgentStatusProjection:
     """一次性读取并构建 Agent 状态及解释需要的共享证据。"""
 
@@ -176,6 +177,20 @@ def build_agent_status_projection(
     execution, card = execution_for_display(
         run_dir, state, child_status, operation_kind, card, AGENT_PHASE_STATUS[card.phase],
     )
+    resume_command = None
+    if (
+        state.phase == card.phase == "needs_human" and card.workspace_current is True
+        and not card.integrity_warning and card.evidence_health == "not_applicable"
+        and not decision_issue and not provider_warnings and not provider_interactions
+        and checkpoint is not None and live_workspace is not None
+        and (execution is None or (execution.get("status") == "completed"
+                                   and not execution.get("termination_unconfirmed")))
+    ):
+        from .agent_local_resume import can_resume_paused_change
+
+        if can_resume_paused_change(run_dir, state, plan, metadata, checkpoint, live_workspace):
+            resume_command = f"vega resume --run {state.run_id}"
+            card = card.model_copy(update={"next_step": f"人工确认后执行 `{resume_command}` 恢复调度。"})
     candidate_transition = bool(
         card.workspace_current is False and not (workspace_issue or checkpoint_issue or observation_issue or decision_issue)
         and known_candidate_transition(run_dir, state, plan, live_workspace, child_status, execution, operation_kind)
@@ -192,6 +207,8 @@ def build_agent_status_projection(
         _existing_agent_artifacts(run_dir, guidance_state)
     )
     payload = card.model_dump(mode="json")
+    if resume_command:
+        payload["resume_command"] = resume_command
     payload.update(
         {
             "recorded_phase": state.phase,

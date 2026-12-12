@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .agent_checkpoint_history import LOCAL_RESUME_SOURCE, held_ready_source
-from .agent_contract import AgentPlan, AgentState
+from .agent_contract import AgentCheckpoint, AgentPlan, AgentState
 from .agent_persistence import append_agent_trace, save_agent_state
 from .agent_recovery_support import latest_checkpoint, resume_work_item_progress, validate_resume_checkpoint
 from .agent_run import AgentRun
@@ -12,6 +12,7 @@ from .agent_runtime_support import (
     capture_bound_workspace, load_agent_bundle, save_agent_plan, validate_dispatch_artifacts,
     write_checkpoint, write_status_card, write_task_brief,
 )
+from .workspace_snapshot import ReviewWorkspaceSnapshot
 
 
 def _require_ready_source(
@@ -39,9 +40,7 @@ def hold_source_reference(
     return f"checkpoints/{checkpoint.checkpoint_id}.json"
 
 
-def resume_local_run(workspace: Path, run: str) -> AgentRun:
-    """由 Recovery mutation lock 保护，恢复原动作与证据，不赋予新的授权。"""
-    run_dir, state, plan, metadata = load_agent_bundle(workspace, run)
+def _require_local_binding(state: AgentState) -> None:
     if state.run_kind == "change" and state.contract_revision is None:
         raise ValueError(
             "未编译的 Planning ChangeRun 不能恢复为 ready；"
@@ -54,18 +53,56 @@ def resume_local_run(workspace: Path, run: str) -> AgentRun:
         raise ValueError("Writer 仍处于 active binding，不能本机恢复")
     if state.handoff_status != "none":
         raise ValueError("当前 run 已发布 Handoff，不能本机恢复；请从 Task Card 恢复")
-    checkpoint = latest_checkpoint(run_dir, state)
-    actual = capture_bound_workspace(run_dir)
+
+
+def _prepare_local_resume(
+    workspace: Path, run_dir: Path, state: AgentState, plan: AgentPlan, metadata: dict[str, object],
+    checkpoint: AgentCheckpoint, actual: ReviewWorkspaceSnapshot,
+) -> tuple[AgentPlan, AgentCheckpoint | None]:
+    """仅校验来源并在副本上恢复进度，展示和实际恢复各用本次采集的现场。"""
     validate_resume_checkpoint(plan, checkpoint, actual)
     source = held_ready_source(run_dir, state, checkpoint)
-    actions, refs, source_ref = ["next", "replan", "human"], [], None
     if source is not None:
-        source_state, source_checkpoint = source
-        _require_ready_source(workspace, run_dir, source_state, plan, metadata)
+        _require_ready_source(workspace, run_dir, source[0], plan, metadata)
+    return resume_work_item_progress(plan, state), source[1] if source else None
+
+
+def can_resume_paused_change(
+    run_dir: Path, state: AgentState, plan: AgentPlan, metadata: dict[str, object] | None,
+    checkpoint: AgentCheckpoint, actual: ReviewWorkspaceSnapshot,
+) -> bool:
+    from .agent_repository_binding import load_run_metadata
+
+    # 提示必须绑定暂停前的 ready 来源，不能仅凭 safe 推断人工边界可恢复。
+    if (state.run_kind != "change" or state.phase != "needs_human" or state.execution_protocol != 2
+            or state.active_planning_execution_id is not None or state.operation_started
+            or checkpoint.resume_source_checkpoint is None or state.approved_plan_digest != plan.approved_digest):
+        return False
+    try:
+        _require_local_binding(state)
+        _, source = _prepare_local_resume(
+            run_dir.parent.parent, run_dir, state, plan,
+            metadata if metadata is not None else load_run_metadata(run_dir), checkpoint, actual,
+        )
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return source is not None
+
+
+def resume_local_run(workspace: Path, run: str) -> AgentRun:
+    """由 Recovery mutation lock 保护，恢复原动作与证据，不赋予新的授权。"""
+    run_dir, state, plan, metadata = load_agent_bundle(workspace, run)
+    _require_local_binding(state)
+    checkpoint = latest_checkpoint(run_dir, state)
+    actual = capture_bound_workspace(run_dir)
+    plan, source_checkpoint = _prepare_local_resume(
+        workspace, run_dir, state, plan, metadata, checkpoint, actual,
+    )
+    actions, refs, source_ref = ["next", "replan", "human"], [], None
+    if source_checkpoint is not None:
         actions = list(source_checkpoint.pending_actions)
         source_ref = f"checkpoints/{checkpoint.checkpoint_id}.json"
         refs = [*dict.fromkeys([*source_checkpoint.evidence_refs, source_ref])]
-    plan = resume_work_item_progress(plan, state)
     next_state = update_state(
         state, phase="ready", state_version=state.state_version + 1,
         workspace_fingerprint=actual.fingerprint, allowed_actions=actions,

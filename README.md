@@ -225,6 +225,14 @@ vega revise --run <run_id> `
 Vega 不把超时、Provider 异常或 Reviewer 未完成包装成成功。现场无法解释时，状态进入
 `needs_human`，并保留 Worktree、Checkpoint、Trace 和报告。
 
+### 在本机恢复主动暂停的任务
+
+已批准的任务在 `ready` 阶段主动暂停后，运行 `vega status --run <run_id>` 或
+`vega explain --run <run_id>`。检查点、暂停来源和当前工作区通过校验时，安全动作
+`run.resume` 会提示你在原运行目录执行 `vega resume --run <run_id>`。
+恢复命令会重新校验现场，恢复后用 `vega change --run <run_id>` 继续执行。
+单独运行 `vega change` 不会解除主动暂停。
+
 ### 换机器继续
 
 ```powershell
