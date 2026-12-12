@@ -52,6 +52,7 @@ from .workspace_snapshot import ReviewWorkspaceSnapshot
 
 if TYPE_CHECKING:
     from .agent_provider_adapter import SupervisorAgentProviderAdapter
+    from .review_contract import ReviewVerdict
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,7 @@ class ReviewerTimeoutRetrySource:
     candidate_sha: str
     candidate_ref: str
     reviewer_role_key: str
+    acceptance_verdict: ReviewVerdict | None = None
 
 
 def auto_retry_reviewer_timeout(
@@ -234,7 +236,7 @@ def prepare_reviewer_timeout_source(
         child_dir,
         state=child_state,
     )
-    _require_retry_source_evidence(child_state, evidence, acceptance=acceptance)
+    acceptance_verdict = _require_retry_source_evidence(child_state, evidence, acceptance=acceptance)
     return ReviewerTimeoutRetrySource(
         run_dir=run_dir,
         state=state,
@@ -252,6 +254,7 @@ def prepare_reviewer_timeout_source(
         source_finish_sha256=source_finish_sha256,
         candidate_sha=candidate.candidate_sha,
         candidate_ref=candidate_ref,
+        acceptance_verdict=acceptance_verdict,
         reviewer_role_key=(
             f"reviewer:{work_item.work_item_id}:"
             f"candidate-{candidate.candidate_sha[:12]}:retry-1"
@@ -453,7 +456,7 @@ def _trusted_verification_before_timeout(
 
 def _require_retry_source_evidence(
     child_state: LoopAutomationState, evidence: LoopEvidenceValidationSnapshot, *, acceptance: bool,
-) -> None:
+) -> ReviewVerdict | None:
     if (
         not evidence.artifact_integrity.valid
         or not evidence.evidence_freshness.fresh
@@ -463,4 +466,5 @@ def _require_retry_source_evidence(
     if acceptance:
         from .acceptance_submission import require_acceptance_verdict
 
-        require_acceptance_verdict(evidence)
+        return require_acceptance_verdict(evidence)
+    return None
