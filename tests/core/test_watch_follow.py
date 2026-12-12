@@ -83,3 +83,75 @@ def test_watch_follow_child_replacement(
         assert "agent / 已启动" not in result.output
         assert result.output.count("agent / 更新执行计划") == 1
         assert result.output.splitlines()[-1] == f"run={parent} status=stopped step=stopped"
+
+
+@pytest.mark.parametrize("transition", ["switch", "lost", "alias", "linked_log", "json"])
+def test_watch_follow_final_child_tail(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    transition: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    parent = "20261104-120000-parent"
+    first = "20261104-120001-child-a"
+    second = "20261104-120002-child-b"
+    runs = tmp_path / "runs"
+    for run_id in (parent, first, second):
+        (runs / run_id).mkdir(parents=True)
+    unrelated = "20261104-120003-unrelated"
+    (runs / unrelated).mkdir()
+    (runs / unrelated / "progress.jsonl").write_text("invalid\n", encoding="utf-8")
+    (runs / parent / "trace.jsonl").write_text(
+        json.dumps({"event": "change_run_started", "child_run": unrelated}) + "\n",
+        encoding="utf-8",
+    )
+    log = runs / first / "progress.jsonl"
+    event = {"version": 2, "step": "worker", "event": "command_started"}
+    log.write_text(json.dumps(event) + "\n", encoding="utf-8")
+    switched = False
+
+    def status(*_args):
+        child = {"lost": None, "alias": f"runs/{second}"}.get(transition, second)
+        return {
+            "kind": "agent", "status": "stopped" if switched else "running",
+            "current_step": "stopped" if switched else "acting",
+            "last_child_run": child if switched else first,
+        }
+
+    def advance(_interval):
+        nonlocal switched
+        assert not switched
+        switched = True
+        tail = {**event, "event": "command_completed", "command": "private-command"}
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(tail) + "\n")
+            if transition in {"json", "lost", "alias"}:
+                # 这些快照无权补读旧 child，即使日志损坏也不应触发解析。
+                stream.write("invalid\n")
+        if transition == "linked_log":
+            moved = log.rename(tmp_path / "outside.jsonl")
+            try:
+                log.symlink_to(moved)
+            except OSError:
+                pytest.skip("当前环境不允许创建符号链接")
+        (runs / second / "progress.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(cli, "run_status_payload", status)
+    monkeypatch.setattr(cli.time, "sleep", advance)
+    args = ["watch", "--run", parent, "--follow", "--limit", "1"]
+    if transition == "json":
+        args.append("--json")
+    result = CliRunner().invoke(cli.app, args)
+    assert result.exit_code == 0, result.output
+    assert "private-command" not in result.output
+    lines = result.output.splitlines()
+    if transition == "json":
+        assert [json.loads(line)["progress"][0]["child_run"] for line in lines] == [first, second]
+        return
+    expected = [f"- worker / 开始执行命令 / child={first}"]
+    if transition == "switch":
+        expected.append(f"- worker / 命令执行完成 / child={first}")
+    if transition in {"switch", "linked_log"}:
+        expected.append(f"- worker / 开始执行命令 / child={second}")
+    assert lines[1:-1] == expected
+    assert lines[-1] == f"run={parent} status=stopped step=stopped"

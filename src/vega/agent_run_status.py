@@ -8,8 +8,9 @@ from .agent_contract import AgentObservation, AgentState
 from .agent_child_status import read_live_child_stage
 from .agent_persistence import AgentArtifactError, load_agent_state, read_agent_trace
 from .agent_operation import bound_operation_kind
-from .progress import PROGRESS_VERSION, RunProgressLog, safe_run_id
-from .run_utils import resolve_run_dir
+from .execution_paths import ExecutionPathGuard
+from .progress import PROGRESS_ARTIFACT, PROGRESS_VERSION, RunProgressLog, safe_run_id
+from .run_utils import resolve_runs_root
 
 
 AGENT_PHASE_STATUS = {
@@ -334,7 +335,9 @@ def agent_progress_items(
     workspace: Path,
     run_dir: Path,
     status_payload: dict[str, Any],
-) -> list[dict[str, Any]]:
+    *,
+    previous_child_run: str | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
     try:
         trace_items = read_agent_trace(run_dir / "trace.jsonl")
     except (OSError, ValueError) as exc:
@@ -347,26 +350,39 @@ def agent_progress_items(
         if (progress := _trace_progress_item(item)) is not None
     ]
     child_run = status_payload.get("last_child_run")
-    items.extend(_child_progress_items(workspace, child_run))
-    return sorted(items, key=lambda item: str(item.get("ts") or ""))
+    current = None if child_run == run_dir.name else _child_progress_items(workspace, child_run)
+    if current is None:
+        child_run = None
+    else:
+        # 只在相邻两次快照都有可信绑定时补读上一 child，不能从 Trace 展示字段推断。
+        if previous_child_run and previous_child_run != child_run:
+            items.extend(_child_progress_items(workspace, previous_child_run) or [])
+        items.extend(current)
+    return sorted(items, key=lambda item: str(item.get("ts") or "")), child_run
 
 
 def _child_progress_items(
     workspace: Path,
     child_run: object,
-) -> list[dict[str, Any]]:
-    if not isinstance(child_run, str):
-        return []
+) -> list[dict[str, Any]] | None:
+    if (
+        not isinstance(child_run, str)
+        or child_run in {"unknown-run", "[REDACTED]"}
+        or safe_run_id(child_run) != child_run
+    ):
+        return None
     try:
-        child_dir = resolve_run_dir(workspace, child_run)
-    except FileNotFoundError:
-        return []
-    result = []
-    for item in RunProgressLog(child_dir).read():
-        child_item = dict(item)
-        child_item["child_run"] = safe_run_id(child_run)
-        result.append(child_item)
-    return result
+        root = resolve_runs_root(workspace)
+        if root is None:
+            return None
+        child_dir = root / child_run
+        path = child_dir / PROGRESS_ARTIFACT
+        ExecutionPathGuard(root, child_dir).validate_artifact(path)
+        if path.exists() and path.stat().st_nlink != 1:
+            return None
+    except OSError:
+        return None
+    return [dict(item, child_run=child_run) for item in RunProgressLog(child_dir).read()]
 
 
 def _trace_progress_item(item: dict[str, object]) -> dict[str, Any] | None:
