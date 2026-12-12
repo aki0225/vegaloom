@@ -2,9 +2,39 @@
 
 import hashlib
 import json
+import os
+import time
+from contextlib import suppress
 from pathlib import Path
 
 from .redaction import redact_text
+
+
+def write_model_json(path: Path, payload: object, temp_path: Path) -> None:
+    """同目录独占创建临时文件，写完后原子替换已脱敏的模型。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    created = None
+    try:
+        with temp_path.open("x", encoding="utf-8", newline="\n") as stream:
+            created = os.fstat(stream.fileno())
+            stream.write(text)
+        for attempt in range(10):
+            if not os.path.samestat(created, temp_path.lstat()):
+                raise OSError("模型临时文件已被替换")
+            try:
+                os.replace(temp_path, path)
+                return
+            except PermissionError:
+                time.sleep(0.02)
+                if attempt == 9:
+                    raise
+    except BaseException:
+        # 同名冲突或路径已被替换时，不能删除其他写入者的文件。
+        with suppress(OSError):
+            if created is not None and os.path.samestat(created, temp_path.lstat()):
+                temp_path.unlink()
+        raise
 
 
 def write_text_artifact(path: Path, text: str) -> None:

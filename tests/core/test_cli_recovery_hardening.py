@@ -91,24 +91,36 @@ def _write_execution(
     )
 
 
+@pytest.mark.parametrize("error", [PermissionError, OSError])
 def test_model_save_uses_atomic_replace_without_truncating_existing_state(
+    error: type[OSError],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     state_path = tmp_path / "state.json"
     state_path.write_text('{"sentinel": true}\n', encoding="utf-8")
-    monkeypatch.setattr(models.time, "sleep", lambda _: None)
-    monkeypatch.setattr(
-        models.os,
-        "replace",
-        lambda *_: (_ for _ in ()).throw(PermissionError("locked")),
-    )
+    delays = []
+    monkeypatch.setattr(time, "sleep", delays.append)
+    monkeypatch.setattr(os, "replace", lambda *_: (_ for _ in ()).throw(error("locked")))
 
-    with pytest.raises(PermissionError, match="locked"):
+    with pytest.raises(error, match="locked"):
         _loop_state(tmp_path, "atomic-run").save(state_path)
 
     assert json.loads(state_path.read_text(encoding="utf-8")) == {"sentinel": True}
     assert list(tmp_path.glob(".m.*")) == []
+    assert delays == ([0.02] * 10 if error is PermissionError else [])
+
+
+def test_model_save_preserves_existing_temp_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(models, "uuid4", lambda: SimpleNamespace(hex="f" * 32))
+    temp = tmp_path / (".m." + "f" * 16)
+    temp.write_bytes(b"existing")
+    state = tmp_path / "state.json"
+    state.write_bytes(b"original")
+    with pytest.raises(FileExistsError):
+        _loop_state(tmp_path, "atomic-run").save(state)
+    assert temp.read_bytes() == b"existing"
+    assert state.read_bytes() == b"original"
 
 
 def test_model_temp_path_preserves_windows_path_budget(

@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import json
-import os
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -16,6 +13,7 @@ from .goal_models import (
     GoalCheckpointRef as GoalCheckpointRef,
     GoalContract as GoalContract, GoalState as GoalState,
 )
+from .loop_artifact_io import write_model_json
 from .redaction import redact_value
 from .review_contract import (
     GateReason, RequiredReviewHit,
@@ -24,25 +22,7 @@ from .review_contract import (
 
 def _save_model(path: Path, model: BaseModel) -> None:
     payload = redact_value(model.model_dump(mode="json"))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = _model_temp_path(path)
-    temp_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-    last_error: OSError | None = None
-    for _ in range(10):
-        try:
-            os.replace(temp_path, path)
-            return
-        except PermissionError as exc:
-            last_error = exc
-            time.sleep(0.02)
-    if temp_path.exists():
-        temp_path.unlink()
-    assert last_error is not None
-    raise last_error
+    write_model_json(path, payload, _model_temp_path(path))
 
 
 def _model_temp_path(path: Path) -> Path:
