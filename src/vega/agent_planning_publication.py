@@ -1,11 +1,10 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
-from pydantic import ValidationError
-
-from .agent_contract import AgentPlan, AgentState
+from .agent_contract import AgentCheckpoint, AgentPlan, AgentState, canonical_digest
 from .agent_persistence import (
     append_agent_trace,
     append_agent_trace_commit,
@@ -16,8 +15,11 @@ from .agent_persistence import (
 from .agent_planning import (
     PLANNING_PROPOSAL_ARTIFACT,
     PLANNING_REPORT_ARTIFACT,
+    PLANNING_PUBLICATION_REFS,
     PlanningProposal,
     PlanningRequest,
+    planning_checkpoint_matches,
+    read_bound_planning_proposal,
     render_planning_proposal,
     validate_planning_proposal,
     validate_published_planning_proposal,
@@ -31,9 +33,13 @@ from .agent_runtime_support import (
 )
 from .redaction import (
     redact_text,
+    redact_value,
     write_redacted_json_once,
     write_redacted_text,
 )
+
+
+PLANNING_PUBLICATION_INTERRUPTED = "Planning Proposal 发布中断"
 
 
 def reuse_or_publish_planning_proposal(
@@ -49,18 +55,17 @@ def reuse_or_publish_planning_proposal(
     """恢复已经写出的 Proposal；没有 Proposal 时返回 None。"""
 
     proposal_path = run_dir / PLANNING_PROPOSAL_ARTIFACT
-    if not proposal_path.exists():
-        return None
-    if planning_publication_committed(run_dir, state):
+    committed, pending_digest = _publication_checkpoint(run_dir, state)
+    if committed:
         try:
-            proposal = validate_published_planning_proposal(
+            proposal, checkpoint = validate_published_planning_proposal(
                 run_dir,
                 repo,
                 state,
                 plan,
                 request,
             )
-            repair_published_planning_presentation(run_dir, state, plan, proposal)
+            repair_published_planning_presentation(run_dir, state, plan, proposal, checkpoint)
         except ValueError as exc:
             return publish_planning_failure(
                 run_dir,
@@ -73,10 +78,12 @@ def reuse_or_publish_planning_proposal(
                 event_reporter=event_reporter,
             )
         return AgentRun(run_dir=run_dir, state=state, plan=plan)
+    if pending_digest is None and not proposal_path.exists():
+        return None
     try:
-        proposal = PlanningProposal.model_validate_json(
-            proposal_path.read_text(encoding="utf-8")
-        )
+        if pending_digest is None:
+            raise ValueError("缺少中断前的 Planning Proposal 内容摘要")
+        proposal = read_bound_planning_proposal(run_dir, pending_digest)
         validate_planning_proposal(
             repo,
             proposal,
@@ -84,7 +91,7 @@ def reuse_or_publish_planning_proposal(
             user_goal=request.user_goal,
             source_revision=request.source_revision,
         )
-    except (OSError, ValidationError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         return publish_planning_failure(
             run_dir,
             state,
@@ -116,7 +123,13 @@ def publish_planning_proposal(
     evidence_refs: list[str],
     event_reporter: Callable[[str], None] | None,
 ) -> AgentRun:
-    _write_or_validate_proposal_json(run_dir, proposal)
+    try:
+        proposal, proposal_digest = _write_or_validate_proposal_json(run_dir, proposal)
+    except ValueError as exc:
+        return publish_planning_failure(
+            run_dir, state, plan, snapshot, str(exc),
+            needs_human=True, evidence_refs=evidence_refs, event_reporter=event_reporter,
+        )
     write_redacted_text(
         run_dir / PLANNING_REPORT_ARTIFACT,
         render_planning_proposal(proposal),
@@ -146,11 +159,8 @@ def publish_planning_proposal(
         reason="Planning Proposal 已生成，等待编译为可批准合同",
         status="safe",
         pending_actions=["replan", "human"],
-        evidence_refs=[
-            *evidence_refs,
-            PLANNING_PROPOSAL_ARTIFACT,
-            PLANNING_REPORT_ARTIFACT,
-        ],
+        evidence_refs=[*evidence_refs, *PLANNING_PUBLICATION_REFS],
+        planning_proposal_digest=proposal_digest,
         operation_started=False,
         external_side_effects="none",
     )
@@ -199,6 +209,7 @@ def publish_planning_failure(
     needs_human: bool,
     evidence_refs: list[str],
     event_reporter: Callable[[str], None] | None,
+    interrupted_proposal: PlanningProposal | None = None,
 ) -> AgentRun:
     safe_reason = redact_text(reason.strip())[:2000]
     next_state = update_state(
@@ -217,6 +228,11 @@ def publish_planning_failure(
         status="blocked" if needs_human else "safe",
         pending_actions=["human"] if needs_human else ["replan", "human"],
         evidence_refs=evidence_refs,
+        planning_proposal_digest=(
+            canonical_digest(redact_value(interrupted_proposal.model_dump(mode="json")))
+            if interrupted_proposal is not None and (run_dir / PLANNING_PROPOSAL_ARTIFACT).is_file()
+            else None
+        ),
         operation_started=False,
         external_side_effects="unknown" if needs_human else "none",
     )
@@ -370,13 +386,8 @@ def repair_published_planning_presentation(
     state: AgentState,
     plan: AgentPlan,
     proposal: PlanningProposal,
+    checkpoint: AgentCheckpoint,
 ) -> None:
-    assert state.latest_checkpoint_id is not None
-    checkpoint = load_agent_checkpoint(
-        run_dir
-        / "checkpoints"
-        / f"{state.latest_checkpoint_id}.json"
-    )
     if not _planning_trace_exists(run_dir, state):
         append_agent_trace_commit(
             run_dir / "trace.jsonl",
@@ -403,46 +414,50 @@ def repair_published_planning_presentation(
     )
 
 
-def planning_publication_committed(
-    run_dir: Path,
-    state: AgentState,
-) -> bool:
+def planning_publication_committed(run_dir: Path, state: AgentState) -> bool:
+    committed, _ = _publication_checkpoint(run_dir, state)
+    return committed
+
+
+def _publication_checkpoint(run_dir: Path, state: AgentState) -> tuple[bool, str | None]:
     if state.latest_checkpoint_id is None:
-        return False
-    checkpoint_path = (
-        run_dir
-        / "checkpoints"
-        / f"{state.latest_checkpoint_id}.json"
-    )
-    if not checkpoint_path.exists():
-        return True
+        return False, None
     try:
-        checkpoint = load_agent_checkpoint(checkpoint_path)
+        checkpoint = load_agent_checkpoint(
+            run_dir / "checkpoints" / f"{state.latest_checkpoint_id}.json"
+        )
     except (OSError, ValueError):
-        return True
-    return {
-        PLANNING_PROPOSAL_ARTIFACT,
-        PLANNING_REPORT_ARTIFACT,
-    }.issubset(checkpoint.evidence_refs)
+        return True, None
+    published_refs = any(ref in checkpoint.evidence_refs for ref in PLANNING_PUBLICATION_REFS)
+    if (
+        not published_refs
+        and checkpoint.reason == PLANNING_PUBLICATION_INTERRUPTED
+        and (checkpoint.phase, checkpoint.status) == ("planning", "safe")
+        and planning_checkpoint_matches(state, checkpoint)
+    ):
+        return False, checkpoint.planning_proposal_digest
+    return published_refs or checkpoint.planning_proposal_digest is not None, None
 
 
 def _write_or_validate_proposal_json(
     run_dir: Path,
     proposal: PlanningProposal,
-) -> None:
+) -> tuple[PlanningProposal, str]:
     path = run_dir / PLANNING_PROPOSAL_ARTIFACT
     payload = proposal.model_dump(mode="json")
+    redacted_payload = redact_value(payload)
+    redacted = PlanningProposal.model_validate(redacted_payload)
+    digest = canonical_digest(redacted_payload)
     if not path.exists():
         write_redacted_json_once(path, payload)
-        return
-    try:
-        existing = PlanningProposal.model_validate_json(
-            path.read_text(encoding="utf-8")
-        )
-    except (OSError, ValidationError) as exc:
-        raise ValueError("既有 Planning Proposal 无法验证，拒绝覆盖") from exc
-    if existing.model_dump(mode="json") != payload:
-        raise ValueError("既有 Planning Proposal 与本轮结果不一致，拒绝覆盖")
+    else:
+        try:
+            existing = json.loads(path.read_bytes())
+        except (OSError, ValueError) as exc:
+            raise ValueError("既有 Planning Proposal 无法验证，拒绝覆盖") from exc
+        if not isinstance(existing, dict) or canonical_digest(existing) != digest:
+            raise ValueError("既有 Planning Proposal 与本轮结果不一致，拒绝覆盖")
+    return redacted, digest
 
 
 def _planning_trace_exists(

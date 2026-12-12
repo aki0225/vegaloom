@@ -27,6 +27,7 @@ from .agent_planning_execution import (
 )
 from .agent_planning_execution_reservation import reserve_planning_execution
 from .agent_planning_publication import (
+    PLANNING_PUBLICATION_INTERRUPTED,
     planning_publication_committed,
     publish_active_planning_blocked,
     publish_planning_failure,
@@ -325,7 +326,7 @@ class PlanningProposalRunner:
                 proposal,
                 evidence_refs=evidence_refs,
             )
-        except OSError as exc:
+        except OSError:
             _, current_state, current_plan, _ = load_agent_bundle(
                 self.workspace,
                 run_dir.name,
@@ -342,14 +343,18 @@ class PlanningProposalRunner:
                 )
                 assert recovered is not None
                 return recovered
-            return self._fail_retryable(
+            return publish_planning_failure(
                 run_dir,
                 current_state,
                 current_plan,
                 after,
-                f"Planning Proposal 发布中断：{type(exc).__name__}",
+                PLANNING_PUBLICATION_INTERRUPTED,
+                needs_human=False,
                 evidence_refs=evidence_refs,
+                event_reporter=self.event_reporter,
+                interrupted_proposal=proposal,
             )
+
     def _publish_proposal(
         self,
         run_dir: Path,

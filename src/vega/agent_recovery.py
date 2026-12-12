@@ -21,10 +21,8 @@ from .agent_persistence import (
     append_agent_trace,
     save_agent_state,
 )
-from .agent_planning_handoff import (
-    planning_handoff_checkpoint_refs,
-    planning_stop_trace_event,
-)
+from .agent_planning import PLANNING_PUBLICATION_REFS, planning_checkpoint_digest
+from .agent_planning_handoff import planning_stop_trace_event
 from .agent_planning_control import stop_planning_run
 from .agent_repository_guard import (
     acquire_writer_claim,
@@ -319,7 +317,8 @@ class SupervisorAgentRecovery:
         actual = capture_bound_workspace(run_dir)
         latest = latest_checkpoint(run_dir, state) if state.latest_checkpoint_id else None
         external_side_effects = latest.external_side_effects if latest else "none"
-        planning_refs = planning_handoff_checkpoint_refs(state, latest)
+        proposal_digest = planning_checkpoint_digest(state, latest)
+        planning_refs = PLANNING_PUBLICATION_REFS if proposal_digest else ()
         if state.workspace_fingerprint != actual.fingerprint:
             blocked_reason = f"{action} 前 Workspace 已漂移；现场已保留并交由人工对账"
             blocked_state = update_state(
@@ -396,6 +395,7 @@ class SupervisorAgentRecovery:
             external_side_effects=external_side_effects,
             evidence_refs=[*planning_refs, *([source_ref] if source_ref else [])],
             resume_source_checkpoint=source_ref,
+            planning_proposal_digest=proposal_digest,
         )
         next_state = update_state(
             next_state,

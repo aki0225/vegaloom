@@ -85,8 +85,13 @@ def test_contract_compiler_enters_existing_approval_flow(
         assert "task_id、user_goal 和 source_revision 是任务身份字段" not in planner.prompt
     saved = PlanningProposal.model_validate_json((published.run_dir / "planning-proposal.json").read_bytes())
     assert saved.user_goal == goal
-    report = (published.run_dir / "planning-proposal.md").read_bytes()
-    assert report == render_planning_proposal(proposal).replace("\n", os.linesep).encode("utf-8")
+    report_path = published.run_dir / "planning-proposal.md"
+    report = report_path.read_bytes()
+    rendered = render_planning_proposal(proposal)
+    assert report == rendered.replace("\n", os.linesep).encode("utf-8")
+    if goal_length is not None:
+        foreign_separator = "\r\n" if os.linesep == "\n" else "\n"
+        report_path.write_bytes(rendered.replace("\r\n", "\n").replace("\n", foreign_separator).encode("utf-8"))
     monkeypatch.chdir(workspace)
     monkeypatch.setattr(
         "vega.agent_change_driver.ensure_change_provider_ready",
@@ -157,12 +162,40 @@ def test_compiler_rejects_report_newline_change(tmp_path: Path) -> None:
         workspace, runner=_StaticRunner(proposal.model_dump_json()),
     ).run(started.run_dir.name, timeout_seconds=60)
     report = published.run_dir / "planning-proposal.md"
-    report.write_bytes(report.read_bytes().replace(b"\n", b"\r\n", 1))
+    report.write_bytes(report.read_bytes().replace(b"\n", b"\n\n", 1))
 
     result = runtime.compile_planning(published.run_dir.name)
 
     assert result.state.phase == "needs_human"
     assert "报告与结构化 Artifact 不一致" in runtime.status(result.run_dir.name)
+    assert not (result.run_dir / "change-contract.json").exists()
+
+
+@pytest.mark.parametrize("changed", ["acceptance", "json_newlines", "json_spaces"])
+def test_compiler_rejects_edit_to_published_acceptance(tmp_path: Path, changed: str) -> None:
+    repo = _repo(tmp_path / "repo")
+    workspace = tmp_path / "workspace"
+    runtime = SupervisorAgentRuntime(workspace)
+    started = runtime.start_planning(repo, goal="修复示例函数")
+    proposal = _proposal_for_run(started.run_dir)
+    acceptance = "返回值为 2\r\n保留空输入行为"
+    proposal.contract_proposal.acceptance = [acceptance]
+    published = PlanningProposalRunner(
+        workspace, runner=_StaticRunner(proposal.model_dump_json()),
+    ).run(started.run_dir.name, timeout_seconds=60)
+    artifact = published.run_dir / "planning-proposal.json"
+    payload = json.loads(artifact.read_bytes())
+    payload["contract_proposal"]["acceptance"] = [{
+        "acceptance": "改为返回 3",
+        "json_newlines": acceptance.replace("\r\n", "\n"),
+        "json_spaces": acceptance + " ",
+    }[changed]]
+    artifact.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = runtime.compile_planning(published.run_dir.name)
+
+    assert result.state.phase == "needs_human"
+    assert "内容摘要不一致" in runtime.status(result.run_dir.name)
     assert not (result.run_dir / "change-contract.json").exists()
 
 

@@ -16,6 +16,7 @@ from .agent_change_presentation import (
 from .agent_approval_runtime import ApprovalSnapshotChangedError
 from .agent_cli_interaction import InteractionPumpUpdate
 from .agent_planning import PLANNING_PROPOSAL_ARTIFACT
+from .agent_planning_publication import planning_publication_committed
 from .agent_planning_runtime import PlanningProposalRunner
 from .agent_provider import AgentProvider, resolve_run_provider
 from .codex_app_server_permissions import prepare_change_permissions
@@ -243,7 +244,10 @@ class AgentChangeDriver:
             )
         if current.state.active_planning_execution_id is not None:
             return self._reconcile_planning(current, provider)
-        if not (current.run_dir / PLANNING_PROPOSAL_ARTIFACT).is_file():
+        if (
+            not (current.run_dir / PLANNING_PROPOSAL_ARTIFACT).is_file()
+            and not planning_publication_committed(current.run_dir, current.state)
+        ):
             ensure_change_provider_ready(provider)
         executed = run_provider_operation(
             self.workspace,

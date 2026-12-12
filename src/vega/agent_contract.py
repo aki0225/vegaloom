@@ -56,13 +56,10 @@ Sha256Text = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 GitOidText = Annotated[str, StringConstraints(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
 ArtifactIdText = Annotated[
     str,
-    StringConstraints(
-        strip_whitespace=True,
-        min_length=1,
-        max_length=128,
-        pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$",
-    ),
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$"),
 ]
+
+
 class AgentWorkItem(StrictAgentModel):
     work_item_id: NonEmptyText
     objective: NonEmptyText
@@ -323,6 +320,7 @@ class AgentCheckpoint(StrictAgentModel):
     failed_attempts: list[NonEmptyText] = Field(default_factory=list)
     pending_actions: list[AgentAction] = Field(default_factory=list)
     evidence_refs: list[RelativePathText] = Field(default_factory=list)
+    planning_proposal_digest: Sha256Text | None = None
     resume_source_checkpoint: RelativePathText | None = None
     created_at: str = Field(default_factory=utc_now)
 

@@ -20,6 +20,7 @@ from .agent_persistence import append_agent_trace, save_agent_state
 from .agent_planning import (
     PLANNING_CONTEXT_ARTIFACT,
     PLANNING_PROPOSAL_ARTIFACT,
+    PLANNING_PUBLICATION_REFS,
     PLANNING_REPORT_ARTIFACT,
     PLANNING_REQUEST_ARTIFACT,
     PlanningProposal,
@@ -64,18 +65,20 @@ def compile_planning_run(workspace: Path, run: str) -> AgentRun:
             snapshot,
             "workspace：Contract Compiler 启动前 Workspace 已漂移",
         )
+    proposal_digest = None
     try:
         request = _load_request(run_dir, state)
         _validate_context_digest(run_dir, request)
         if metadata.get("base_revision") != request.source_revision:
             raise ValueError("source_revision：run 基线与 Planning Request 不一致")
-        proposal = validate_published_planning_proposal(
+        proposal, checkpoint = validate_published_planning_proposal(
             run_dir,
             repo,
             state,
             plan,
             request,
         )
+        proposal_digest = checkpoint.planning_proposal_digest
         config = load_project_config(
             repo,
             tracked_only=True,
@@ -89,6 +92,7 @@ def compile_planning_run(workspace: Path, run: str) -> AgentRun:
             plan,
             snapshot,
             str(exc),
+            proposal_digest=proposal_digest,
         )
     return _publish_compiled_contract(
         run_dir,
@@ -211,6 +215,8 @@ def _publish_compilation_failure(
     plan: AgentPlan,
     snapshot,
     reason: str,
+    *,
+    proposal_digest: str | None = None,
 ) -> AgentRun:
     safe_reason = redact_text(reason.strip())[:2000]
     blocked_state = update_state(
@@ -227,10 +233,8 @@ def _publish_compilation_failure(
         reason=f"Contract Compiler 拒绝：{safe_reason}",
         status="blocked",
         pending_actions=["human"],
-        evidence_refs=[
-            PLANNING_PROPOSAL_ARTIFACT,
-            PLANNING_REPORT_ARTIFACT,
-        ],
+        evidence_refs=list(PLANNING_PUBLICATION_REFS) if proposal_digest else [],
+        planning_proposal_digest=proposal_digest,
         operation_started=False,
         external_side_effects="none",
     )

@@ -5,11 +5,10 @@ from pathlib import Path
 
 from .agent_contract import AgentCheckpoint, AgentPlan, AgentState
 from .agent_planning import (
-    PLANNING_PROPOSAL_ARTIFACT,
-    PLANNING_REPORT_ARTIFACT,
+    PLANNING_PUBLICATION_REFS,
     PLANNING_REQUEST_ARTIFACT,
-    PlanningProposal,
     PlanningRequest,
+    planning_checkpoint_digest,
     validate_published_planning_proposal,
 )
 from .agent_task_card import PlanningRunResume
@@ -25,21 +24,6 @@ class PlanningHandoffContext:
     @property
     def enabled(self) -> bool:
         return self.resume is not None
-
-
-def planning_handoff_checkpoint_refs(
-    state: AgentState,
-    checkpoint: AgentCheckpoint | None,
-) -> list[str]:
-    required = {PLANNING_PROPOSAL_ARTIFACT, PLANNING_REPORT_ARTIFACT}
-    if (
-        state.run_kind == "change"
-        and state.contract_revision is None
-        and checkpoint is not None
-        and required.issubset(checkpoint.evidence_refs)
-    ):
-        return sorted(required)
-    return []
 
 
 def can_offer_handoff(
@@ -69,9 +53,10 @@ def can_offer_handoff(
         )
     if state.phase not in {"planning", "needs_human", "stopped"}:
         return False
-    refs = planning_handoff_checkpoint_refs(state, checkpoint)
-    required = [PLANNING_REQUEST_ARTIFACT, *refs]
-    return bool(refs) and all((run_dir / name).is_file() for name in required)
+    required = [PLANNING_REQUEST_ARTIFACT, *PLANNING_PUBLICATION_REFS]
+    return planning_checkpoint_digest(state, checkpoint) is not None and all(
+        (run_dir / name).is_file() for name in required
+    )
 
 
 def planning_stop_trace_event(state: AgentState) -> str:
@@ -99,7 +84,7 @@ def load_planning_handoff_context(
         )
     except (OSError, ValueError) as exc:
         raise ValueError("Planning Handoff 缺少有效 Planning Request") from exc
-    proposal = validate_published_planning_proposal(
+    proposal, _ = validate_published_planning_proposal(
         run_dir,
         repo,
         state,
@@ -108,9 +93,7 @@ def load_planning_handoff_context(
     )
     resume = PlanningRunResume(
         source_revision=request.source_revision,
-        proposal=PlanningProposal.model_validate(
-            proposal.model_dump(mode="json")
-        ),
+        proposal=proposal,
     )
     contract = proposal.contract_proposal
     return PlanningHandoffContext(

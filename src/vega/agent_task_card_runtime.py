@@ -11,11 +11,12 @@ from .agent_change_run import (
     change_run_metadata,
     save_change_run_artifacts,
 )
-from .agent_contract import AgentState
+from .agent_contract import AgentState, canonical_digest
 from .agent_persistence import append_agent_trace, save_agent_state
 from .agent_planning import (
     PLANNING_CONTEXT_ARTIFACT,
     PLANNING_PROPOSAL_ARTIFACT,
+    PLANNING_PUBLICATION_REFS,
     PLANNING_REPORT_ARTIFACT,
     PLANNING_REQUEST_ARTIFACT,
     PlanningRequest,
@@ -165,11 +166,15 @@ def resume_agent_task_card(
                 card.change_run.contract,
                 card.change_run.execution_plan,
             )
-        planning_refs = _restore_planning_resume_artifacts(
+        planning_digest = _restore_planning_resume_artifacts(
             workspace,
             run_dir,
             bound_repository,
             card,
+        )
+        planning_refs = (
+            (PLANNING_REQUEST_ARTIFACT, PLANNING_CONTEXT_ARTIFACT, *PLANNING_PUBLICATION_REFS)
+            if planning_digest is not None else ()
         )
         save_agent_plan(run_dir, card.plan)
         checkpoint = write_checkpoint(
@@ -184,6 +189,7 @@ def resume_agent_task_card(
             status="safe" if card.handoff_status == "handoff_ready" else "blocked",
             pending_actions=list(state.allowed_actions),
             evidence_refs=[relative_task, *planning_refs],
+            planning_proposal_digest=planning_digest,
             failed_attempts=resumed_failed_attempts,
             external_side_effects=capsule.external_side_effects if capsule else "unknown",
         )
@@ -267,10 +273,10 @@ def _restore_planning_resume_artifacts(
     run_dir: Path,
     repo: Path,
     card: AgentTaskCard,
-) -> list[str]:
+) -> str | None:
     planning_run = card.planning_run
     if planning_run is None:
-        return []
+        return None
     proposal = planning_run.proposal
     validate_planning_proposal(
         repo,
@@ -279,6 +285,7 @@ def _restore_planning_resume_artifacts(
         user_goal=card.plan.user_goal,
         source_revision=planning_run.source_revision,
     )
+    proposal_digest = canonical_digest(proposal)
     context = build_project_context(
         workspace,
         repo,
@@ -303,12 +310,7 @@ def _restore_planning_resume_artifacts(
         run_dir / PLANNING_REPORT_ARTIFACT,
         render_planning_proposal(proposal),
     )
-    return [
-        PLANNING_REQUEST_ARTIFACT,
-        PLANNING_CONTEXT_ARTIFACT,
-        PLANNING_PROPOSAL_ARTIFACT,
-        PLANNING_REPORT_ARTIFACT,
-    ]
+    return proposal_digest
 
 
 def _resume_next_step(card: AgentTaskCard, state: AgentState) -> str:
