@@ -207,6 +207,54 @@ def test_approval_publication_lock_busy_requires_fresh_confirmation(
         approvals.close()
 
 
+@pytest.mark.parametrize("resolved", [False, True])
+def test_approval_send_defers_until_response_lock_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resolved: bool,
+) -> None:
+    from vega import provider_session
+
+    run_dir, approvals = _complete_request(tmp_path)
+    request = load_provider_sessions(run_dir).interactions[0]
+    context = run_dir / ".provider-approvals" / request.context_ref
+    sent = []
+
+    def send(rpc, response):
+        sent.append((rpc, response))
+
+    def save_before_unlock(path, state):
+        save_provider_sessions(path, state)
+        assert load_provider_sessions(path).interactions[0].status == "responded"
+        assert approvals.send_responses(send) is False
+        assert not sent and context.is_file()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_session, "save_provider_sessions", save_before_unlock)
+        respond_to_interaction(run_dir, request.interaction_id, {"decision": "accept"}, expected=request)
+
+    if resolved:
+        approvals.resolve({"requestId": 99, "threadId": "thread-1"})
+    assert approvals.send_responses(send) is not resolved
+    assert not approvals.send_responses(send)
+    assert sent == ([] if resolved else [(99, {"decision": "accept"})])
+    assert load_provider_sessions(run_dir).interactions[0].status == "closed"
+    assert not context.exists()
+
+
+def test_approval_send_propagates_busy_inside_callback(tmp_path: Path) -> None:
+    from vega.run_lock import RunMutationBusyError
+
+    run_dir, approvals = _complete_request(tmp_path)
+    request = load_provider_sessions(run_dir).interactions[0]
+    respond_to_interaction(run_dir, request.interaction_id, {"decision": "accept"}, expected=request)
+
+    def send(rpc, response):
+        raise RunMutationBusyError("发送结果未知")
+
+    with pytest.raises(RunMutationBusyError, match="发送结果未知"):
+        approvals.send_responses(send)
+    approvals.close()
+
+
 @pytest.mark.parametrize("change", ["turn", "owner", "duplicate", "context", "display-turn", "native-resolved"])
 def test_approval_rechecks_binding_after_display_and_before_native_send(
     tmp_path: Path, change: str,
