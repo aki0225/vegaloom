@@ -106,44 +106,28 @@ def build_planning_prompt(
                 "",
                 "## 边界",
                 "",
-                "- 本轮只读调查固定 revision 的代码、测试、配置和调用关系。"
-                "不修改文件、Git index、分支或提交，不执行部署、外部写入或数据库写操作。",
-                "- 合同只采用用户或仓库对批准后实施的实际约束，不得把本轮限制写入合同。"
-                "contract_proposal.non_goals 只列明确排除的实施范围，保留实际只读要求。",
+                "- 在固定 revision 内只读定位改动范围、规则和登记验证。按 AGENTS.md 规则索引先读取根规则"
+                "和候选路径各级目录规则。优先精确检索和必要片段，避免重复调查，足够编译合同即停止。"
+                "复现、跑测试、验证假设和实现细节留到执行期。",
+                "- 本轮不修改文件、Git index、分支或提交，不执行部署、外部写入或数据库写操作。",
                 identity_instruction,
-                "- proposal_revision 固定填写 1；重试次数不是 Proposal revision，"
-                "不得随 Planning attempt 增长。",
-                "- 已确认事实与根因假设分开写，每条事实至少附一个可追查来源。"
-                "只填写在固定 revision 中核实过的行号，未核实时 line_start、line_end 填 null。",
-                "- 确定候选文件前，先根据项目上下文中的 AGENTS.md 规则索引读取"
-                "该文件适用的根规则和目录规则；不要假设 Provider 已自动发现。",
-                "- command 引用只记录本轮实际执行的只读命令及结果摘要，不算验证通过证据。",
-                "- kind=command 时 command 必须逐字填写实际执行的命令，不能为 null；"
-                "无定位行号时 path、line_start、line_end 填 null，以命令本身作为来源；"
-                "未保留命令文本的观察不要写成 command 引用。",
+                "- proposal_revision 固定填 1，重试也一样。",
+                "- 只记录支撑合同的已确认事实，每条附必要来源，优先精确的文件或符号引用。"
+                "行号须在固定 revision 核实，否则 line_start、line_end 填 null。"
+                "必要的 command 引用逐字填写实际执行的只读命令并附短摘要，无定位行号时 path、line_start、line_end 填 null。"
+                "避免引用长命令或粘贴输出，调查引用不算验证通过证据。",
+                "- acceptance 只纳入用户要求、项目既有契约或修复直接必要的行为，保留明确的边界场景、算法和不变量。"
+                "额外极值、猜测或理想化扩展写入 hypotheses 或 risk_notes，实施范围和预算限于实际所需且获准的边界。"
+                "non_goals 只列明确排除的实施范围，保留真实只读要求，勿将本轮调查限制写进实施合同。",
+                "- 简单修复默认一个工作项，少量关键事实。同一验收所需改动合并，复杂任务可按独立验证的变更拆分，"
+                "每项仅修改本项 likely_files 就应通过验证。中间项未列局部验证时用合同验证，末项合并局部、合同和附加验证。",
                 "- verification_suggestions、每个 Work Item 的 verification 和 "
-                "additional_check_suggestions 只能逐字复制下方“显式验证命令”；"
-                "不要添加“运行”“检查”等前缀、Markdown 反引号或自然语言检查项。",
-                "- 拆分前先核对每项实际运行的固定检查和文件授权。中间项未列局部验证时回退到合同验证，"
-                "末项合并局部、合同和附加验证。每项必须仅修改本项 likely_files 就能独立通过，不得删减或弱化验证。",
-                "- 同一验收必须一起完成的修改合为一项（如实现与调用接入、实现与回归测试），"
-                "不要按文件机械拆分。可独立验证的变更可分开。",
-                "- 保留用户明确的算法、不变量和验收标准，范围内的技术路线自行选择。",
-                "- 代码审查、覆盖范围和人工检查建议应写入 acceptance、risk_notes 或 "
-                "implementation_strategy，不能伪装成验证命令。",
-                "- Contract Compiler 会拒绝任何未在 `.vega.yaml` 登记的命令，"
-                "也不会从自然语言中猜测或提取命令。",
-                "- authorized_risk_reviews 固定填写空数组。风险 ID 由 Contract Compiler "
-                "根据候选文件和 `.vega.yaml` 的 required_reviews 确定；语义风险写入 "
-                "Work Item 的 risk_notes。",
-                "- Reviewer 打回后还需要再次审查；若允许 N 次 Reviewer 驱动的 Repair，"
-                "max_review_rounds 至少应为 N+1，不能把 repair=1、review=1 写成"
-                "看似可修复但实际无法复审的预算。",
-                "- 返回提案前核对目标、非目标、验收与工作项是否自洽。"
-                "unresolved_questions 只填写会阻止合同成立、需人工裁决的问题，包括无法消解的冲突和"
-                "无法确认的业务取舍，不代用户决定。",
-                "- 不编造事实。环境待验证、仓库外状态未知、兼容性风险或可采用 fail-closed 默认值的情况，"
-                "记入 hypotheses 或 risk_notes，不能仅因尚未验证就阻止批准。",
+                "additional_check_suggestions 只能逐字复制下方“显式验证命令”，不得删减、弱化或添加解释。"
+                "Contract Compiler 拒绝未在 `.vega.yaml` 登记的命令。",
+                "- authorized_risk_reviews 填空数组，由 Contract Compiler 根据候选路径和 risk.required_reviews 确定风险 ID。"
+                "语义风险写入 Work Item 的 risk_notes。允许 N 次评审驱动的返修时，max_review_rounds 至少为 N+1。",
+                "- 核对目标、非目标、验收与工作项一致。unresolved_questions 只写阻止合同成立、须人工裁决的冲突或取舍。"
+                "其余待验证事项、未知环境或可采用 fail-closed 默认值的情况写入 hypotheses 或 risk_notes。",
                 "",
                 project_context.rstrip(),
                 "",
