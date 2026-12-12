@@ -30,6 +30,8 @@ from .loop_integrity import (
     validate_project_config_failure_payload,
     validate_verification_failure_kind_schema,
     validated_review_workspace_fingerprint,
+    verification_interrupted,
+    verification_status,
 )
 from .worker_rerun import worker_rerun_binding_issues
 from .models import (
@@ -851,169 +853,148 @@ def _validate_iteration_verification(
 ) -> None:
     prefix = f"iteration_{iteration.iteration:02d}"
     result_path = iteration_dir / "verification-result.json"
-    if not result_path.exists():
-        if iteration.verification_status in {"passed", "failed"}:
-            issues.append(f"{prefix}_verification_result_missing")
-        return
-
-    verification_issue_start = len(issues)
     payload, payload_issue = _load_json_object(result_path)
     if payload_issue:
-        issues.append(f"{prefix}_verification_result_{payload_issue}")
+        if payload_issue != "missing" or iteration.verification_status in {"passed", "failed"}:
+            issues.append(f"{prefix}_verification_result_{payload_issue}")
         return
     assert payload is not None
-    commands = payload.get("commands")
-    command_results = payload.get("results")
-    command_count = payload.get("command_count")
-    failed_count = payload.get("failed_count")
-    selected_command_count = payload.get("selected_command_count")
-    skipped_commands = payload.get("skipped_commands")
-    interruption_status = payload.get("interruption_status")
-    failure_kind = payload.get("failure_kind")
-    artifact_version = payload.get("artifact_version")
-    expected_run_id = iteration_dir.parent.parent.name
-    recorded_run_id = payload.get("run_id")
-    recorded_iteration = payload.get("iteration")
-    shell_kind = payload.get("shell_kind")
-    if expected_artifact_version is not None:
-        if artifact_version != expected_artifact_version:
-            issues.append(f"{prefix}_verification_artifact_version_invalid")
-    elif artifact_version is not None and artifact_version != 2:
-        issues.append(f"{prefix}_verification_artifact_version_invalid")
-    if artifact_version == 2:
-        if recorded_run_id != expected_run_id:
-            issues.append(f"{prefix}_verification_run_id_mismatch")
-        if recorded_iteration != iteration.iteration:
-            issues.append(f"{prefix}_verification_iteration_binding_mismatch")
-        if shell_kind not in {"cmd", "posix-sh"}:
-            issues.append(f"{prefix}_verification_shell_kind_invalid")
-        validate_verification_workspace_fingerprint(payload, prefix, issues)
-    if not isinstance(payload.get("repo_path"), str):
-        issues.append(f"{prefix}_verification_repo_missing")
-    elif _normalized_path(payload["repo_path"]) != _normalized_path(repo_path):
-        issues.append(f"{prefix}_verification_repo_mismatch")
-    if not isinstance(commands, list) or not all(isinstance(item, str) for item in commands):
-        issues.append(f"{prefix}_verification_commands_schema_invalid")
-    if not isinstance(command_results, list) or not all(
-        isinstance(item, dict) for item in command_results
-    ):
-        issues.append(f"{prefix}_verification_results_schema_invalid")
-    if not _is_non_negative_int(command_count):
-        issues.append(f"{prefix}_verification_command_count_invalid")
-    if not _is_non_negative_int(failed_count):
-        issues.append(f"{prefix}_verification_failed_count_invalid")
-    if artifact_version == 2:
-        if not _is_non_negative_int(selected_command_count):
-            issues.append(f"{prefix}_verification_selected_command_count_invalid")
-        if not isinstance(skipped_commands, list) or not all(
-            isinstance(item, str) for item in skipped_commands
-        ):
-            issues.append(f"{prefix}_verification_skipped_commands_schema_invalid")
-        if interruption_status not in {
-            None,
-            "timed_out",
-            "stopped",
-            "termination-unconfirmed",
-        }:
-            issues.append(f"{prefix}_verification_interruption_status_invalid")
-    validate_verification_failure_kind_schema(
-        artifact_version,
-        failure_kind,
-        iteration.verification_failure_kind,
-        prefix,
-        issues,
+    verification_issue_start = len(issues)
+    _validate_verification_binding(
+        payload, repo_path, iteration_dir, iteration, expected_artifact_version, prefix, issues,
     )
-
-    if isinstance(commands, list) and _is_non_negative_int(command_count):
-        if command_count != len(commands):
-            issues.append(f"{prefix}_verification_command_count_mismatch")
-    if isinstance(command_results, list) and _is_non_negative_int(command_count):
-        if command_count != len(command_results):
-            issues.append(f"{prefix}_verification_result_count_mismatch")
-    if isinstance(commands, list) and isinstance(command_results, list):
-        for index, item in enumerate(command_results):
-            if not isinstance(item, dict):
-                continue
-            if index >= len(commands) or item.get("command") != commands[index]:
-                issues.append(f"{prefix}_verification_command_binding_mismatch")
-                break
-            if item.get("status") not in {"passed", "failed", "timeout"}:
-                issues.append(f"{prefix}_verification_result_status_invalid")
-                break
-            if artifact_version == 2:
-                _validate_versioned_verification_result(
-                    iteration_dir,
-                    iteration,
-                    index,
-                    commands[index],
-                    item,
-                    expected_run_id,
-                    shell_kind if isinstance(shell_kind, str) else "",
-                    issues,
-                )
-    if isinstance(command_results, list) and _is_non_negative_int(failed_count):
-        actual_failed_count = sum(
-            1
-            for item in command_results
-            if not isinstance(item, dict) or item.get("status") != "passed"
-        )
-        if failed_count != actual_failed_count:
-            issues.append(f"{prefix}_verification_failed_count_mismatch")
-    if _is_non_negative_int(failed_count):
-        if failed_count != iteration.verification_failed_count:
-            issues.append(f"{prefix}_verification_iteration_failed_count_mismatch")
-    if _is_non_negative_int(command_count) and _is_non_negative_int(failed_count):
-        expected_status = _verification_status(
-            command_count,
-            failed_count,
-            failure_kind if isinstance(failure_kind, str) else None,
-        )
-        if iteration.verification_status != expected_status:
-            issues.append(f"{prefix}_verification_iteration_status_mismatch")
-    validate_project_config_failure_payload(
-        payload,
-        failure_kind,
-        commands,
-        command_results,
-        command_count,
-        failed_count,
-        selected_command_count,
-        skipped_commands,
-        prefix,
-        issues,
-    )
-    if iteration.verification_status == "passed" and artifact_version == 2:
-        if selected_command_count != command_count:
-            issues.append(f"{prefix}_verification_selected_command_count_mismatch")
-        if skipped_commands != []:
-            issues.append(f"{prefix}_verification_passed_with_skipped_commands")
-        if any(
-            payload.get(field) is not None
-            for field in (
-                "interruption_status",
-                "interruption_command",
-                "interruption_reason",
-            )
-        ):
-            issues.append(f"{prefix}_verification_passed_with_interruption")
-        if isinstance(command_results, list) and any(
-            isinstance(item, dict)
-            and (
-                item.get("interruption_status") is not None
-                or item.get("interruption_reason") is not None
-            )
-            for item in command_results
-        ):
-            issues.append(f"{prefix}_verification_passed_result_interrupted")
+    _validate_verification_schema(payload, iteration, prefix, issues)
+    _validate_verification_commands(payload, iteration_dir, iteration, prefix, issues)
+    _validate_verification_outcome(payload, iteration, prefix, issues)
+    validate_project_config_failure_payload(payload, prefix, issues)
+    if iteration.verification_status == "passed" and payload.get("artifact_version") == 2:
+        _validate_passed_verification(payload, prefix, issues)
     if iteration.verification_status in {"passed", "failed"}:
         for filename in ("verification-summary.md", "test-summary.md"):
             if not (iteration_dir / filename).is_file():
                 issues.append(f"{prefix}_{filename.replace('.', '_')}_missing")
 
     if len(issues) == verification_issue_start:
-        trusted_payload = dict(payload)
-        trusted_payload["path"] = str(result_path.resolve())
-        results.append(trusted_payload)
+        results.append({**payload, "path": str(result_path.resolve())})
+
+
+def _validate_verification_binding(
+    payload: dict[str, Any],
+    repo_path: Path,
+    iteration_dir: Path,
+    iteration: LoopIterationState,
+    expected_artifact_version: int | None,
+    prefix: str,
+    issues: list[str],
+) -> None:
+    version = payload.get("artifact_version")
+    if expected_artifact_version is not None or version is not None:
+        expected = 2 if expected_artifact_version is None else expected_artifact_version
+        if type(version) is not int or version != expected:
+            issues.append(f"{prefix}_verification_artifact_version_invalid")
+    if version == 2:
+        if payload.get("run_id") != iteration_dir.parent.parent.name:
+            issues.append(f"{prefix}_verification_run_id_mismatch")
+        if type(payload.get("iteration")) is not int or payload["iteration"] != iteration.iteration:
+            issues.append(f"{prefix}_verification_iteration_binding_mismatch")
+        if payload.get("shell_kind") not in ("cmd", "posix-sh"):
+            issues.append(f"{prefix}_verification_shell_kind_invalid")
+        validate_verification_workspace_fingerprint(payload, prefix, issues)
+    if not isinstance(payload.get("repo_path"), str):
+        issues.append(f"{prefix}_verification_repo_missing")
+    elif _normalized_path(payload["repo_path"]) != _normalized_path(repo_path):
+        issues.append(f"{prefix}_verification_repo_mismatch")
+
+
+def _validate_verification_schema(
+    payload: dict[str, Any], iteration: LoopIterationState, prefix: str, issues: list[str],
+) -> None:
+    if not _is_string_list(payload.get("commands")):
+        issues.append(f"{prefix}_verification_commands_schema_invalid")
+    results = payload.get("results")
+    if not isinstance(results, list) or not all(isinstance(item, dict) for item in results):
+        issues.append(f"{prefix}_verification_results_schema_invalid")
+    for field in ("command_count", "failed_count"):
+        if not _is_non_negative_int(payload.get(field)):
+            issues.append(f"{prefix}_verification_{field}_invalid")
+    version = payload.get("artifact_version")
+    if version == 2:
+        if not _is_non_negative_int(payload.get("selected_command_count")):
+            issues.append(f"{prefix}_verification_selected_command_count_invalid")
+        if not _is_string_list(payload.get("skipped_commands")):
+            issues.append(f"{prefix}_verification_skipped_commands_schema_invalid")
+        if payload.get("interruption_status") not in (None, "timed_out", "stopped", "termination-unconfirmed"):
+            issues.append(f"{prefix}_verification_interruption_status_invalid")
+    validate_verification_failure_kind_schema(
+        version, payload.get("failure_kind"), iteration.verification_failure_kind, prefix, issues,
+    )
+
+
+def _validate_verification_commands(
+    payload: dict[str, Any], iteration_dir: Path, iteration: LoopIterationState,
+    prefix: str, issues: list[str],
+) -> None:
+    commands = payload.get("commands")
+    results = payload.get("results")
+    command_count = payload.get("command_count")
+    if _is_non_negative_int(command_count):
+        for name, entries in (("command", commands), ("result", results)):
+            if isinstance(entries, list) and command_count != len(entries):
+                issues.append(f"{prefix}_verification_{name}_count_mismatch")
+    if not isinstance(commands, list) or not isinstance(results, list):
+        return
+    for index, item in enumerate(results):
+        if not isinstance(item, dict):
+            continue
+        if index >= len(commands) or item.get("command") != commands[index]:
+            issues.append(f"{prefix}_verification_command_binding_mismatch")
+            break
+        if item.get("status") not in ("passed", "failed", "timeout"):
+            issues.append(f"{prefix}_verification_result_status_invalid")
+            break
+        if payload.get("artifact_version") == 2 and isinstance(commands[index], str):
+            _validate_versioned_verification_result(
+                iteration_dir, iteration, index, commands[index], item,
+                iteration_dir.parent.parent.name, payload.get("shell_kind"), issues,
+            )
+
+
+def _validate_verification_outcome(
+    payload: dict[str, Any], iteration: LoopIterationState, prefix: str, issues: list[str],
+) -> None:
+    results = payload.get("results")
+    failed_count = payload.get("failed_count")
+    command_count = payload.get("command_count")
+    if _is_non_negative_int(failed_count):
+        if isinstance(results, list) and failed_count != sum(
+            not isinstance(item, dict) or item.get("status") != "passed" for item in results
+        ):
+            issues.append(f"{prefix}_verification_failed_count_mismatch")
+        if failed_count != iteration.verification_failed_count:
+            issues.append(f"{prefix}_verification_iteration_failed_count_mismatch")
+        if _is_non_negative_int(command_count):
+            failure_kind = payload.get("failure_kind")
+            expected_status = verification_status(
+                command_count, failed_count, failure_kind if isinstance(failure_kind, str) else None,
+            )
+            if iteration.verification_status != expected_status:
+                issues.append(f"{prefix}_verification_iteration_status_mismatch")
+
+
+def _validate_passed_verification(payload: dict[str, Any], prefix: str, issues: list[str]) -> None:
+    if payload.get("selected_command_count") != payload.get("command_count"):
+        issues.append(f"{prefix}_verification_selected_command_count_mismatch")
+    if payload.get("skipped_commands") != []:
+        issues.append(f"{prefix}_verification_passed_with_skipped_commands")
+    if verification_interrupted(payload):
+        issues.append(f"{prefix}_verification_passed_with_interruption")
+    results = payload.get("results")
+    if isinstance(results, list) and any(
+        isinstance(item, dict)
+        and (item.get("interruption_status") is not None or item.get("interruption_reason") is not None)
+        for item in results
+    ):
+        issues.append(f"{prefix}_verification_passed_result_interrupted")
 
 
 def _validate_versioned_verification_result(
@@ -1028,13 +1009,13 @@ def _validate_versioned_verification_result(
 ) -> None:
     prefix = f"iteration_{iteration.iteration:02d}"
     command_index = index + 1
-    if item.get("command_index") != command_index:
+    if type(item.get("command_index")) is not int or item["command_index"] != command_index:
         issues.append(f"{prefix}_verification_command_index_mismatch")
     if item.get("configured_command") != configured_command:
         issues.append(f"{prefix}_verification_configured_command_binding_mismatch")
 
     expected_executed_command = ""
-    if shell_kind in {"cmd", "posix-sh"}:
+    if shell_kind in ("cmd", "posix-sh"):
         try:
             expected_executed_command = render_verification_command(
                 configured_command,
@@ -1056,50 +1037,60 @@ def _validate_versioned_verification_result(
     if item.get("verification_temp") not in expected_temps:
         issues.append(f"{prefix}_verification_temp_path_mismatch")
 
-    execution_path = (
-        iteration_dir
-        / "executions"
-        / f"verification-{command_index:02d}"
-        / "execution.json"
-    )
+    process_command = None
+    if expected_executed_command:
+        command = build_verification_shell_command(expected_executed_command, shell_kind)
+        process_command = [command] if isinstance(command, str) else command
+    execution_path = iteration_dir / "executions" / f"verification-{command_index:02d}" / "execution.json"
+    _validate_verification_execution(execution_path, run_id, iteration, item, process_command, issues)
+
+
+def _validate_verification_execution(
+    execution_path: Path,
+    run_id: str,
+    iteration: LoopIterationState,
+    item: dict[str, Any],
+    process_command: list[str] | None,
+    issues: list[str],
+) -> None:
+    prefix = f"iteration_{iteration.iteration:02d}_verification_execution"
     execution_payload, execution_issue = _load_json_object(execution_path)
     if execution_issue:
-        issues.append(f"{prefix}_verification_execution_{execution_issue}")
+        issues.append(f"{prefix}_{execution_issue}")
         return
     assert execution_payload is not None
     try:
         execution = ExecutionLease.model_validate(execution_payload)
     except ValidationError:
-        issues.append(f"{prefix}_verification_execution_schema_invalid")
+        issues.append(f"{prefix}_schema_invalid")
         return
 
-    if execution.run_id != run_id:
-        issues.append(f"{prefix}_verification_execution_run_id_mismatch")
-    if execution.step != "verification":
-        issues.append(f"{prefix}_verification_execution_step_mismatch")
-    if execution.iteration != iteration.iteration:
-        issues.append(f"{prefix}_verification_execution_iteration_mismatch")
-    if execution.returncode != item.get("returncode"):
-        issues.append(f"{prefix}_verification_execution_returncode_mismatch")
+    # 按原始 JSON 核对数字类型，避免模型转换或 Python 相等比较把布尔值当作整数。
+    for field, expected in (
+        ("run_id", run_id),
+        ("step", "verification"),
+        ("iteration", iteration.iteration),
+    ):
+        actual = execution_payload.get(field)
+        if type(actual) is not type(expected) or actual != expected:
+            issues.append(f"{prefix}_{field}_mismatch")
+    returncode = item.get("returncode")
+    if (
+        type(returncode) is not type(execution.returncode)
+        or type(execution_payload.get("returncode")) is not type(execution.returncode)
+        or returncode != execution.returncode
+        or (item["status"] == "passed" and returncode != 0)
+    ):
+        issues.append(f"{prefix}_returncode_mismatch")
     expected_statuses = {
         "passed": {"completed"},
         "failed": {"failed", "stopped"},
         "timeout": {"timed_out"},
-    }.get(item.get("status"), set())
-    if execution.status not in expected_statuses:
-        issues.append(f"{prefix}_verification_execution_status_mismatch")
-    if expected_executed_command:
-        expected_process_command = build_verification_shell_command(
-            expected_executed_command,
-            shell_kind,
-        )
-        expected_command_parts = (
-            [expected_process_command]
-            if isinstance(expected_process_command, str)
-            else expected_process_command
-        )
-        if execution.command != expected_command_parts:
-            issues.append(f"{prefix}_verification_execution_command_mismatch")
+    }
+    if execution.status not in expected_statuses[item["status"]]:
+        issues.append(f"{prefix}_status_mismatch")
+    if process_command is not None and execution.command != process_command:
+        issues.append(f"{prefix}_command_mismatch")
 
 
 def _load_loop_state(path: Path) -> tuple[LoopAutomationState | None, str | None]:
@@ -1173,20 +1164,6 @@ def _review_state_allows_verdict(state: ReviewState, verdict: str) -> bool:
         "request_changes",
         "needs_human",
     }
-
-
-def _verification_status(
-    command_count: int,
-    failed_count: int,
-    failure_kind: str | None = None,
-) -> str:
-    if failure_kind is not None:
-        return "failed"
-    if command_count == 0:
-        return "skipped"
-    if failed_count:
-        return "failed"
-    return "passed"
 
 
 def _is_non_negative_int(value: object) -> bool:

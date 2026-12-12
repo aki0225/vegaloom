@@ -35,6 +35,7 @@ from .loop_failure_reporting import (
 )
 from .loop_integrity import (
     trusted_verification_passed,
+    verification_status,
     workspace_baseline_eval_results,
 )
 from .loop_prompts import (
@@ -1308,7 +1309,7 @@ class LoopAutomationRuntime:
                 comparison_paths=tuple(state.comparison_paths),
             )
             context.verification_log = verification.summary_path
-            context.verification_status = _verification_status(
+            context.verification_status = verification_status(
                 verification.command_count,
                 verification.failed_count,
                 verification.failure_kind,
@@ -2635,20 +2636,6 @@ def _status_after_eval(
 
 def _new_loop_run_id(task_mode: str) -> str:
     return f"{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}-{task_mode}-loop"
-
-
-def _verification_status(
-    command_count: int,
-    failed_count: int,
-    failure_kind: str | None = None,
-) -> Literal["skipped", "passed", "failed"]:
-    if failure_kind is not None:
-        return "failed"
-    if command_count == 0:
-        return "skipped"
-    if failed_count:
-        return "failed"
-    return "passed"
 
 
 def _latest_verification_passed(state: LoopAutomationState) -> bool:
