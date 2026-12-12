@@ -190,11 +190,22 @@ def test_finish_rejects_unbound_iteration_verdict(tmp_path: Path) -> None:
         ("invalid_json", "iteration_01_verification_result_invalid_json"),
         ("schema", "iteration_01_verification_commands_schema_invalid"),
         ("state_mismatch", "iteration_01_verification_iteration_status_mismatch"),
+        (("shell_kind", []), "iteration_01_verification_shell_kind_invalid"),
+        (("interruption_status", {}), "iteration_01_verification_interruption_status_invalid"),
+        (("failure_kind", []), "iteration_01_verification_failure_kind_invalid"),
+        (("status", {}), "iteration_01_verification_result_status_invalid"),
+        (("command_index", True), "iteration_01_verification_command_index_mismatch"),
+        (("command_index", 1.0), "iteration_01_verification_command_index_mismatch"),
+        (("iteration", True), "iteration_01_verification_iteration_binding_mismatch"),
+        (("artifact_version", 2.0), "iteration_01_verification_artifact_version_invalid"),
+        (("returncode", False), "iteration_01_verification_execution_returncode_mismatch"),
+        (("both_returncodes", 2), "iteration_01_verification_execution_returncode_mismatch"),
+        (("both_returncodes", -1), "iteration_01_verification_execution_returncode_mismatch"),
     ],
 )
 def test_finish_fails_closed_for_invalid_verification_artifact(
     tmp_path: Path,
-    mutation: str,
+    mutation: str | tuple[str, object],
     expected_issue: str,
 ) -> None:
     workspace, _, run_dir = _create_successful_loop(tmp_path, verify=True)
@@ -207,13 +218,18 @@ def test_finish_fails_closed_for_invalid_verification_artifact(
         payload = _read_json(result_path)
         if mutation == "schema":
             payload["commands"] = "python -m pytest -q"
-        else:
+        elif mutation == "state_mismatch":
             payload["failed_count"] = 1
             payload["results"][0]["status"] = "failed"
-        result_path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        else:
+            field, value = mutation
+            if field == "both_returncodes":
+                execution_path = result_path.parent / "executions" / "verification-01" / "execution.json"
+                _write_json(execution_path, {**_read_json(execution_path), "returncode": value})
+                field = "returncode"
+            target = payload["results"][0] if field in {"status", "command_index", "returncode"} else payload
+            target[field] = value
+        _write_json(result_path, payload)
 
     FinishRuntime(workspace).run(run_dir.name)
 

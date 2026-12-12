@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -252,6 +252,27 @@ def workspace_baseline_eval_results(
     return ["PASS: workspace baseline artifact 与根状态哈希绑定"]
 
 
+def verification_status(
+    command_count: int,
+    failed_count: int,
+    failure_kind: str | None = None,
+) -> Literal["skipped", "passed", "failed"]:
+    if failure_kind is not None:
+        return "failed"
+    if command_count == 0:
+        return "skipped"
+    if failed_count:
+        return "failed"
+    return "passed"
+
+
+def verification_interrupted(payload: dict[str, Any]) -> bool:
+    return any(
+        payload.get(field) is not None
+        for field in ("interruption_status", "interruption_command", "interruption_reason")
+    )
+
+
 def trusted_verification_passed(
     state: LoopAutomationState,
     artifact_integrity: LoopArtifactIntegrity,
@@ -286,9 +307,7 @@ def trusted_verification_passed(
             and failed_count == 0
             and selected_command_count == command_count
             and skipped_commands == []
-            and payload.get("interruption_status") is None
-            and payload.get("interruption_command") is None
-            and payload.get("interruption_reason") is None
+            and not verification_interrupted(payload)
             and _is_sha256(workspace_fingerprint)
             and workspace_fingerprint
             == artifact_integrity.reviewed_workspace_fingerprint
@@ -333,11 +352,11 @@ def validate_verification_failure_kind_schema(
     prefix: str,
     issues: list[str],
 ) -> None:
-    if artifact_version == 2 and failure_kind not in {
+    if artifact_version == 2 and failure_kind not in (
         None,
         "project_config_invalid",
         "workspace_capture_failed",
-    }:
+    ):
         issues.append(f"{prefix}_verification_failure_kind_invalid")
     if failure_kind != expected_failure_kind:
         issues.append(f"{prefix}_verification_failure_kind_mismatch")
@@ -345,35 +364,21 @@ def validate_verification_failure_kind_schema(
 
 def validate_project_config_failure_payload(
     payload: dict[str, Any],
-    failure_kind: object,
-    commands: object,
-    command_results: object,
-    command_count: object,
-    failed_count: object,
-    selected_command_count: object,
-    skipped_commands: object,
     prefix: str,
     issues: list[str],
 ) -> None:
-    if failure_kind != "project_config_invalid":
+    if payload.get("failure_kind") != "project_config_invalid":
         return
     config_check = payload.get("config_check")
     if not isinstance(config_check, dict) or config_check.get("status") != "failed":
         issues.append(f"{prefix}_verification_config_check_invalid")
-    if commands != [] or command_results != []:
+    if payload.get("commands") != [] or payload.get("results") != []:
         issues.append(f"{prefix}_verification_config_failure_has_commands")
-    if command_count != 0 or failed_count != 0 or selected_command_count != 0:
+    if any(payload.get(field) != 0 for field in ("command_count", "failed_count", "selected_command_count")):
         issues.append(f"{prefix}_verification_config_failure_count_invalid")
-    if skipped_commands != []:
+    if payload.get("skipped_commands") != []:
         issues.append(f"{prefix}_verification_config_failure_skipped_commands")
-    if any(
-        payload.get(field) is not None
-        for field in (
-            "interruption_status",
-            "interruption_command",
-            "interruption_reason",
-        )
-    ):
+    if verification_interrupted(payload):
         issues.append(f"{prefix}_verification_config_failure_interrupted")
 
 
@@ -424,14 +429,7 @@ def validate_verification_workspace_fingerprint(
             issues.append(f"{prefix}_verification_workspace_capture_commands_incomplete")
         if payload.get("skipped_commands") != []:
             issues.append(f"{prefix}_verification_workspace_capture_skipped_commands")
-        if any(
-            payload.get(field) is not None
-            for field in (
-                "interruption_status",
-                "interruption_command",
-                "interruption_reason",
-            )
-        ):
+        if verification_interrupted(payload):
             issues.append(f"{prefix}_verification_workspace_capture_interrupted")
         return
     if not _is_sha256(payload.get("workspace_fingerprint")):
