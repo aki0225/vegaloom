@@ -244,25 +244,29 @@ def write_knowledge_context(run_dir: Path, knowledge: ProjectKnowledge) -> None:
     )
 
 
+def _agents_rule_lines(knowledge: ProjectKnowledge) -> list[str]:
+    lines = []
+    for item in knowledge.agents_instructions:
+        lines.extend([
+            f"### {item.path}",
+            "",
+            f"- 作用域：`{item.scope}`",
+            "",
+            "```md",
+            item.content.strip(),
+            "```",
+            "",
+        ])
+    return lines
+
+
 def render_knowledge_context(knowledge: ProjectKnowledge) -> str:
     lines = ["# 项目知识上下文", ""]
     lines.extend(["## 项目", "", f"- 名称：`{knowledge.repo_name}`", ""])
 
     lines.extend(["## AGENTS.md 规则", ""])
     if knowledge.agents_instructions:
-        for item in knowledge.agents_instructions:
-            lines.extend(
-                [
-                    f"### {item.path}",
-                    "",
-                    f"- 作用域：`{item.scope}`",
-                    "",
-                    "```md",
-                    item.content.strip(),
-                    "```",
-                    "",
-                ]
-            )
+        lines.extend(_agents_rule_lines(knowledge))
     else:
         lines.extend(["- 未发现目标仓库 `AGENTS.md`。", ""])
 

@@ -4,20 +4,22 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from pydantic import ValidationError
-
 from .agents_proposal import render_agents_md_proposals
+from .brief_runtime import (
+    ACCEPTANCE_SUPPLEMENT_ARTIFACT,
+    read_acceptance_supplement,
+    read_source_brief_artifact,
+)
 from .comparison_binding import collect_git_reflection
 from .memory_artifacts import MemoryProposalStore, make_memory_proposal_id
-from .models import BriefInput, BriefState, MemoryProposal, ProjectKnowledge, ReflectState
+from .models import BriefInput, MemoryProposal, ProjectKnowledge, ReflectState
 from .project_config import load_project_config
 from .project_context import write_project_context
 from .project_knowledge import load_project_knowledge
 from .redaction import assert_not_sensitive_path, redact_text
 from .review_evidence import make_review_evidence as _make_review_evidence
-from .brief_runtime import ACCEPTANCE_SUPPLEMENT_ARTIFACT, read_acceptance_supplement
 from .repository_identity import repository_scope, resolve_git_revision
-from .run_utils import create_run_dir, resolve_run_dir
+from .run_utils import create_run_dir
 from .runtime_workspace import capture_runtime_workspace
 from .trace import TraceWriter
 from .verification_summary import bounded_output
@@ -98,10 +100,11 @@ class ReflectRuntime:
         test_summary = render_test_summary(test_text)
         full_diff = redact_text(workspace_snapshot.full_diff)
         (
-            profile_text,
+            brief_text,
             source_brief_issues,
             source_brief_diagnostics,
-        ) = _read_source_run_brief(self.workspace, source_run, repo)
+        ) = read_source_brief_artifact(self.workspace, source_run, repo)
+        profile_text = redact_text(brief_text)
         trace.write(
             "source_brief_checked",
             consistent=not source_brief_issues,
@@ -398,69 +401,6 @@ def _read_optional_log(
         return None
     resolved = _resolve_allowed_input_file(path, workspace, repo_path)
     return redact_text(resolved.read_text(encoding="utf-8", errors="replace"))
-
-
-def _read_source_run_brief(
-    workspace: Path,
-    source_run: str | None,
-    repo_path: Path,
-) -> tuple[str, list[str], list[str]]:
-    if not source_run:
-        return "", [], []
-    try:
-        run_dir = resolve_run_dir(workspace, source_run)
-    except (FileNotFoundError, ValueError) as exc:
-        issue = "source_brief_run_invalid"
-        return "", [issue], [f"{issue}: 无法解析 source run：{type(exc).__name__}"]
-    state_path = run_dir / "state.json"
-    if not state_path.exists():
-        issue = "source_brief_state_missing"
-        return "", [issue], [f"{issue}: source run 缺少 state.json"]
-    try:
-        source_state = BriefState.model_validate_json(
-            state_path.read_text(encoding="utf-8")
-        )
-    except (OSError, ValidationError, ValueError) as exc:
-        issue = "source_brief_state_invalid"
-        return "", [issue], [f"{issue}: state.json 无法验证：{type(exc).__name__}"]
-
-    issues: list[str] = []
-    diagnostics: list[str] = []
-    if source_state.run_id != run_dir.name:
-        issues.append("source_brief_run_id_mismatch")
-        diagnostics.append(
-            "source_brief_run_id_mismatch: state.run_id 与 source run 目录不一致"
-        )
-    if Path(source_state.repo_path).resolve() != repo_path.resolve():
-        issues.append("source_brief_repo_mismatch")
-        diagnostics.append(
-            "source_brief_repo_mismatch: source brief 与当前仓库不一致"
-        )
-    if source_state.status != "success":
-        issues.append("source_brief_state_not_success")
-        diagnostics.append(
-            f"source_brief_state_not_success: source brief 状态为 {source_state.status}"
-        )
-    if issues:
-        return "", list(dict.fromkeys(issues)), list(dict.fromkeys(diagnostics))
-    brief = run_dir / "agent-brief.md"
-    if not brief.exists():
-        issues.append("source_brief_missing")
-        diagnostics.append("source_brief_missing: source run 缺少 agent-brief.md")
-        return "", list(dict.fromkeys(issues)), list(dict.fromkeys(diagnostics))
-    try:
-        brief_text = brief.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        issues.append("source_brief_unreadable")
-        diagnostics.append(
-            f"source_brief_unreadable: agent-brief.md 无法读取：{type(exc).__name__}"
-        )
-        return "", list(dict.fromkeys(issues)), list(dict.fromkeys(diagnostics))
-    return (
-        redact_text(brief_text),
-        list(dict.fromkeys(issues)),
-        list(dict.fromkeys(diagnostics)),
-    )
 
 
 def _render_eval(results: list[str]) -> str:
