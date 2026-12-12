@@ -22,7 +22,6 @@ from .agent_persistence import read_agent_trace
 from .comparison_binding import require_comparison_binding_from_mapping
 from .project_config import ProjectConfig
 from .progress import make_execution_progress_reporter
-from .loop_artifact_io import read_native_text_artifact
 from .redaction import write_redacted_json_once
 from .review_contract import ReviewVerdict
 from .review_runtime import parse_review_verdict
@@ -73,16 +72,6 @@ def validate_prepared_workspace(
             "Gate 2B 首次真实 Worker 要求干净 Workspace；"
             "已有 Diff 的跨机器接力和累计归因属于后续 Gate"
         )
-
-
-def read_task_brief(run_dir: Path) -> str:
-    try:
-        content = read_native_text_artifact(run_dir / "task-brief.md")
-    except OSError as exc:
-        raise ValueError("无法读取当前 Task Brief") from exc
-    if not content.strip():
-        raise ValueError("当前 Task Brief 为空")
-    return content
 
 
 def next_attempt_context(
