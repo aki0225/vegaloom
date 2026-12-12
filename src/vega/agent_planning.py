@@ -16,6 +16,7 @@ from .agent_change_contract import (
     ChangeAuthorityEnvelope,
     ChangeSideEffectPolicy,
     ExecutionWorkItem,
+    validate_work_item_order,
 )
 from .agent_contract import AgentPlan, AgentState, GitOidText, StrictAgentModel
 from .agent_persistence import load_agent_checkpoint
@@ -126,17 +127,7 @@ class PlanningExecutionPlan(StrictAgentModel):
 
     @model_validator(mode="after")
     def validate_work_items(self) -> PlanningExecutionPlan:
-        seen: set[str] = set()
-        for item in self.work_items:
-            if item.work_item_id in seen:
-                raise ValueError(f"work_item_id 不能重复：{item.work_item_id}")
-            unknown_or_late = set(item.depends_on) - seen
-            if unknown_or_late:
-                raise ValueError(
-                    f"{item.work_item_id} 只能依赖前面已经定义的 Work Item："
-                    f"{sorted(unknown_or_late)}"
-                )
-            seen.add(item.work_item_id)
+        validate_work_item_order(self.work_items)
         return self
 
 

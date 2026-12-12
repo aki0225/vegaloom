@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import re
+from collections.abc import Collection, Iterator
 from datetime import UTC, datetime
-from pathlib import PurePosixPath
+from itertools import chain
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
@@ -14,6 +14,7 @@ from .agent_contract import (
     StrictAgentModel,
     canonical_digest,
 )
+from .agent_contract_support import normalize_repo_relative_path
 from .scope_path_matching import path_matches_pattern, validate_scope_pattern
 
 
@@ -180,10 +181,24 @@ class ExecutionWorkItem(StrictAgentModel):
     @field_validator("likely_files")
     @classmethod
     def validate_likely_files(cls, values: list[str]) -> list[str]:
-        normalized = [_normalize_repo_path(value) for value in values]
+        normalized = [normalize_repo_relative_path(value) for value in values]
         if len(set(normalized)) != len(normalized):
             raise ValueError("likely_files 不能包含重复路径")
         return normalized
+
+
+def validate_work_item_order(items: list[ExecutionWorkItem]) -> None:
+    seen: set[str] = set()
+    for item in items:
+        if item.work_item_id in seen:
+            raise ValueError(f"work_item_id 不能重复：{item.work_item_id}")
+        unknown_or_late = set(item.depends_on) - seen
+        if unknown_or_late:
+            raise ValueError(
+                f"{item.work_item_id} 只能依赖前面已经定义的 Work Item："
+                f"{sorted(unknown_or_late)}"
+            )
+        seen.add(item.work_item_id)
 
 
 def work_item_verification_commands(
@@ -192,6 +207,26 @@ def work_item_verification_commands(
     """末项合并全部检查，中间项仅在没有局部验证时回退到合同命令。"""
     commands = [*item.verification, *required, *additional] if is_final else item.verification or required
     return list(dict.fromkeys(commands))
+
+
+def unregistered_verification_commands(
+    items: list[ExecutionWorkItem], required: list[str], additional: list[str], registered: Collection[str],
+) -> list[str]:
+    local = (command for item in items for command in item.verification)
+    proposed = {command.strip() for command in chain(required, local, additional)}
+    return sorted(proposed.difference(registered))
+
+
+def verification_budget_overruns(
+    items: list[ExecutionWorkItem], required: list[str], additional: list[str], max_commands: int,
+) -> Iterator[tuple[str, int]]:
+    """按实际执行顺序列出超预算的工作项及其验证命令数。"""
+    for index, item in enumerate(items):
+        commands = work_item_verification_commands(
+            item, required, additional, is_final=index == len(items) - 1,
+        )
+        if len(commands) > max_commands:
+            yield item.work_item_id, len(commands)
 
 
 class ExecutionPlan(StrictAgentModel):
@@ -209,17 +244,7 @@ class ExecutionPlan(StrictAgentModel):
 
     @model_validator(mode="after")
     def validate_work_items(self) -> ExecutionPlan:
-        seen: set[str] = set()
-        for item in self.work_items:
-            if item.work_item_id in seen:
-                raise ValueError(f"work_item_id 不能重复：{item.work_item_id}")
-            unknown_or_late = set(item.depends_on) - seen
-            if unknown_or_late:
-                raise ValueError(
-                    f"{item.work_item_id} 只能依赖前面已经定义的 Work Item："
-                    f"{sorted(unknown_or_late)}"
-                )
-            seen.add(item.work_item_id)
+        validate_work_item_order(self.work_items)
         return self
 
     def semantic_content(self) -> dict[str, object]:
@@ -426,20 +451,6 @@ def _classify_unapproved_revision(
         changed_fields=changed_fields,
         reason="首次批准前的合同或执行计划已按人工决定修订",
     )
-
-
-def _normalize_repo_path(value: str) -> str:
-    normalized = value.strip().replace("\\", "/")
-    candidate = PurePosixPath(normalized)
-    if (
-        not normalized
-        or candidate.is_absolute()
-        or normalized.startswith("//")
-        or re.match(r"^[A-Za-z]:", normalized)
-        or any(part in {"", ".", ".."} for part in candidate.parts)
-    ):
-        raise ValueError(f"路径必须是仓库相对路径：{value}")
-    return candidate.as_posix()
 
 
 def _changed_fields(
