@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -351,35 +352,22 @@ def terminate_posix_process(
             process_alive,
             process_group_alive,
         )
-    _wait_for_process(
-        process,
-        grace_seconds,
-        failures,
-        timeout_message=None,
-        error_prefix="等待 owned process 退出失败",
-    )
-    confirmation = _confirm_posix_termination(
-        process,
-        [*failures],
-        process_alive,
-        process_group_alive,
-    )
-    if confirmation.succeeded:
-        return confirmation
-    _send_posix_kill(process.pid, kill_signal, failures)
-    _wait_for_process(
-        process,
-        5,
-        failures,
-        timeout_message="强制终止后最终 wait 超时。",
-        error_prefix="强制终止后最终 wait 失败",
-    )
-    return _confirm_posix_termination(
-        process,
-        failures,
-        process_alive,
-        process_group_alive,
-    )
+    # 根进程可能早于组内成员退出。每阶段的 wait 和组探测共用一个截止时间。
+    for force, timeout in ((False, grace_seconds), (True, 5.0)):
+        if force:
+            _send_posix_kill(process.pid, kill_signal, failures)
+        deadline = time.monotonic() + timeout
+        _wait_for_process(
+            process, timeout, failures,
+            timeout_message="强制终止后最终 wait 超时。" if force else None,
+            error_prefix="强制终止后最终 wait 失败" if force else "等待 owned process 退出失败",
+        )
+        confirmation = _confirm_posix_termination(
+            process, failures.copy(), process_alive, process_group_alive, deadline,
+        )
+        if confirmation.succeeded:
+            return confirmation
+    return confirmation
 
 
 def _send_posix_terminate(
@@ -414,12 +402,14 @@ def _confirm_posix_termination(
     failures: list[str],
     process_alive_probe: Callable[[int], bool],
     process_group_alive_probe: Callable[[int], bool],
+    deadline: float = 0.0,
 ) -> ProcessTerminationResult:
     process_alive = _posix_process_alive(process, failures, process_alive_probe)
     process_group_alive = _posix_process_group_alive(
         process.pid,
         failures,
         process_group_alive_probe,
+        deadline,
     )
     if process_alive:
         failures.append(f"owned process PID {process.pid} 仍存活。")
@@ -447,9 +437,15 @@ def _posix_process_group_alive(
     process_group_id: int,
     failures: list[str],
     alive_probe: Callable[[int], bool],
+    deadline: float,
 ) -> bool:
     try:
-        return alive_probe(process_group_id)
+        while alive_probe(process_group_id):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            time.sleep(min(0.01, remaining))
+        return False
     except OSError as exc:
         failures.append(f"无法确认 owned process group 是否存活：{exc}")
         return True

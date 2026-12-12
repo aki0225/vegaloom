@@ -2892,6 +2892,32 @@ def test_windows_does_not_force_kill_reused_pid_after_owned_handle_exits(
     assert not process.kill_called
 
 
+@pytest.mark.parametrize(("exit_at", "expected_signals"), [(0.002, [15]), (0.027, [15, 9])])
+def test_posix_termination_waits_for_group_after_root_exit(monkeypatch, exit_at, expected_signals):
+    process = _FakeOwnedProcess(pid=5353, wait_times_out=False)
+    process.returncode = 0
+    now = 0.0
+    signals = []
+
+    def sleep(seconds):
+        nonlocal now
+        assert 0 < seconds <= 0.025
+        now += seconds
+
+    monkeypatch.setattr(
+        execution_process, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep), raising=False,
+    )
+    monkeypatch.setattr(
+        execution_process.os, "killpg", lambda pid, sig: signals.append((pid, sig, now)), raising=False,
+    )
+    result = execution_process.terminate_posix_process(
+        process, 0.025, lambda _: False, lambda _: now < exit_at, 15, 9,
+    )
+
+    assert result.succeeded
+    assert signals == [(process.pid, sig, 0.0 if sig == 15 else 0.025) for sig in expected_signals]
+
+
 def test_posix_termination_requires_owned_process_group_to_exit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
