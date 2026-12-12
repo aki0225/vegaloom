@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
-import time
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any, TypeVar
@@ -11,6 +9,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ValidationError
 
 from .agent_contract import AgentCheckpoint, AgentState, canonical_digest
+from .loop_artifact_io import write_model_json
 from .redaction import redact_value
 from .trace import TraceWriter, read_trace_items
 
@@ -153,25 +152,7 @@ def _save_envelope(path: Path, kind: str, model: BaseModel) -> None:
         "data": data,
         "digest": canonical_digest(data),
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = path.with_name(f".agent-{uuid4().hex[:16]}")
-    temp_path.write_text(
-        json.dumps(envelope, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-    last_error: OSError | None = None
-    for _ in range(10):
-        try:
-            os.replace(temp_path, path)
-            return
-        except PermissionError as exc:
-            last_error = exc
-            time.sleep(0.02)
-    if temp_path.exists():
-        temp_path.unlink()
-    assert last_error is not None
-    raise last_error
+    write_model_json(path, envelope, path.with_name(f".agent-{uuid4().hex[:16]}"))
 
 
 def _load_envelope(
