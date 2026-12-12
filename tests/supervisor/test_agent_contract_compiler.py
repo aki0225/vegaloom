@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -40,11 +41,16 @@ from vega.runner import RunnerResult
 from vega.run_status import run_status_payload
 
 
-@pytest.mark.parametrize("runtime_ignore", [".tmp/", ".tmp/vega-verification/"])
+@pytest.mark.parametrize(("runtime_ignore", "goal_length"), [
+    (".tmp/", None),
+    (".tmp/vega-verification/", None),
+    pytest.param(".tmp/", 16_384, id="long-goal"),
+])
 def test_contract_compiler_enters_existing_approval_flow(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     runtime_ignore: str,
+    goal_length: int | None,
 ) -> None:
     repo = _repo(tmp_path / "repo")
     (repo / ".gitignore").write_text(runtime_ignore + "\n", encoding="utf-8")
@@ -54,15 +60,33 @@ def test_contract_compiler_enters_existing_approval_flow(
     workspace.mkdir()
     runtime = SupervisorAgentRuntime(workspace)
     goal = "修复示例函数\r\n保留接口\n补充验证"
+    final_acceptance = "空输入保持原行为"
+    if goal_length is not None:
+        tail = f"\r\n最后验收：{final_acceptance}"
+        goal += "。" * (goal_length - len(goal) - len(tail)) + tail
     started = runtime.start_planning(repo, goal=goal)
-    proposal = _proposal_for_run(started.run_dir)
-    assert proposal.user_goal == goal
+    proposal = _proposal(repo, task_id=started.state.task_id, goal="让示例函数返回 2")
+    proposal.user_goal = goal
     proposal.contract_proposal.goal = "让示例函数返回 2\r\n保持接口\n验证结果"
+    if goal_length is not None:
+        proposal.contract_proposal.acceptance.append(final_acceptance)
+    output = proposal.model_dump(mode="json")
+    if goal_length is not None:
+        output["user_goal"] = _goal_binding(goal)
+    planner = _StaticRunner(json.dumps(output))
     published = PlanningProposalRunner(
-        workspace,
-        runner=_StaticRunner(proposal.model_dump_json()),
+        workspace, runner=planner,
     ).run(started.run_dir.name, timeout_seconds=60)
 
+    assert goal in planner.prompt
+    if goal_length is not None:
+        goal_schema = PlanningProposal.model_json_schema()["properties"]["user_goal"]
+        assert goal_schema["maxLength"] == 16_384
+        assert "长目标只填写绑定值" in goal_schema["description"]
+        assert f'user_goal 固定填写 `{output["user_goal"]}`' in planner.prompt
+        assert "task_id、user_goal 和 source_revision 是任务身份字段" not in planner.prompt
+    saved = PlanningProposal.model_validate_json((published.run_dir / "planning-proposal.json").read_bytes())
+    assert saved.user_goal == goal
     report = (published.run_dir / "planning-proposal.md").read_bytes()
     assert report == render_planning_proposal(proposal).replace("\n", os.linesep).encode("utf-8")
     monkeypatch.chdir(workspace)
@@ -93,6 +117,7 @@ def test_contract_compiler_enters_existing_approval_flow(
         (run_dir / "execution-plan.json").read_text(encoding="utf-8")
     )
     assert contract["approved"] is False
+    assert contract["acceptance"] == proposal.contract_proposal.acceptance
     assert contract["required_verification"] == ["python -m pytest -q"]
     assert contract["authority_envelope"]["allowed_paths"] == [
         "src/example.py",
@@ -101,8 +126,9 @@ def test_contract_compiler_enters_existing_approval_flow(
     assert execution_plan["observed_facts"] == ["示例函数当前返回 1"]
     assert execution_plan["hypotheses"] == ["返回值与预期不一致"]
     assert execution_plan["unresolved_decisions"] == []
-    plan_card = (run_dir / "plan-card.md").read_text(encoding="utf-8")
-    assert "原始要求：修复示例函数" in plan_card
+    plan_card_path = run_dir / "plan-card.md"
+    plan_card = plan_card_path.read_text(encoding="utf-8")
+    assert f"原始要求：{goal}".replace("\n", os.linesep).encode("utf-8") in plan_card_path.read_bytes()
     assert "建议合同目标：让示例函数返回 2" in plan_card
     assert "## 不做的事" in plan_card
     assert "## 副作用授权" in plan_card
@@ -314,21 +340,31 @@ def test_contract_compiler_fails_closed_when_source_revision_drifts(
     ).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("long_goal", [False, True], ids=["short", "long-exact-echo"])
 def test_resumed_planning_proposal_compiles_on_another_checkout(
-    tmp_path: Path,
+    tmp_path: Path, long_goal: bool,
 ) -> None:
     repo = _repo(tmp_path / "repo")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     runtime = SupervisorAgentRuntime(workspace)
-    started = runtime.start_planning(repo, goal="修复示例函数")
-    proposal = _proposal_for_run(started.run_dir)
+    goal = "修复示例函数"
+    if long_goal:
+        goal += "\r\n保留接口\n"
+        tail = "\r\n验收：空输入保持原行为"
+        goal += "。" * (16_384 - len(goal) - len(tail)) + tail
+    started = runtime.start_planning(repo, goal=goal)
+    proposal = _proposal(repo, task_id=started.state.task_id, goal="修复示例函数")
+    proposal.user_goal = goal
     published = PlanningProposalRunner(
         workspace,
         runner=_StaticRunner(proposal.model_dump_json()),
     ).run(started.run_dir.name, timeout_seconds=60)
+    assert (published.run_dir / "planning-proposal.json").is_file()
     handoff = runtime.handoff(published.run_dir.name, reason="换机继续编译")
     card = load_task_card(handoff.task_card_path)
+    assert card.planning_run is not None
+    assert card.plan.user_goal == card.planning_run.proposal.user_goal == goal
     metadata = json.loads(
         (published.run_dir / "agent-run.json").read_text(encoding="utf-8")
     )
@@ -354,7 +390,10 @@ def test_resumed_planning_proposal_compiles_on_another_checkout(
     compiled = next_runtime.compile_planning(restored.run_dir.name)
 
     assert compiled.state.phase == "awaiting_approval"
-    assert (compiled.run_dir / "plan-card.md").is_file()
+    plan_card = (compiled.run_dir / "plan-card.md").read_bytes()
+    assert f"原始要求：{goal}".replace("\n", os.linesep).encode("utf-8") in plan_card
+    assert compiled.plan.user_goal == proposal.contract_proposal.goal
+    assert not compiled.plan.approved
     assert compiled.state.accepted_checkpoint_sha != proposal.source_revision
 
 
@@ -433,10 +472,15 @@ class _StaticRunner:
         execution_context=None,
     ) -> RunnerResult:
         assert prompt
+        self.prompt = prompt
         assert repo_path.is_dir()
         assert sandbox == "read-only"
         assert timeout_seconds == 60
         return RunnerResult(status="success", output=self.output)
+
+
+def _goal_binding(goal: str) -> str:
+    return "sha256:" + hashlib.sha256(goal.encode("utf-8")).hexdigest()
 
 
 def _proposal_for_run(run_dir: Path) -> PlanningProposal:
@@ -569,3 +613,66 @@ def _git(repo: Path, *args: str) -> str:
         encoding="utf-8",
     )
     return result.stdout.strip()
+
+
+@pytest.mark.parametrize(("case", "message"), [
+    ("wrong_digest", "用户原始目标"),
+    ("truncated_goal", "用户原始目标"),
+    ("rewritten_goal", "用户原始目标"),
+    ("padded_goal", "用户原始目标"),
+    ("padded_digest", "用户原始目标"),
+    ("task_id", "其他 task_id"),
+    ("source_revision", "source_revision 已漂移"),
+    ("contract_goal", "4000"),
+])
+def test_long_goal_planning_rejects_invalid_output(
+    tmp_path: Path, case: str, message: str,
+) -> None:
+    repo = _repo(tmp_path / "repo")
+    workspace = tmp_path / "workspace"
+    runtime = SupervisorAgentRuntime(workspace)
+    goal = "保留完整要求\r\n" + "内容" * 2200
+    started = runtime.start_planning(repo, goal=goal)
+    payload = _proposal(repo, task_id=started.state.task_id, goal="修复示例函数").model_dump(mode="json")
+    payload["user_goal"] = {
+        "wrong_digest": _goal_binding(goal + "不同目标"),
+        "truncated_goal": goal[:4000],
+        "rewritten_goal": goal.replace("完整", "部分", 1),
+        "padded_goal": goal + " ",
+        "padded_digest": _goal_binding(goal) + " ",
+    }.get(case, _goal_binding(goal))
+    if case == "task_id":
+        payload["task_id"] = "different-task"
+    elif case == "source_revision":
+        payload["source_revision"] = "0" * 40
+    elif case == "contract_goal":
+        payload["contract_proposal"]["goal"] = "长" * 4001
+
+    result = PlanningProposalRunner(
+        workspace, runner=_StaticRunner(json.dumps(payload)),
+    ).run(started.run_dir.name, timeout_seconds=60)
+
+    assert result.state.phase == "planning"
+    assert message in runtime.status(result.run_dir.name)
+    assert not (result.run_dir / "planning-proposal.json").exists()
+    assert not (result.run_dir / "change-contract.json").exists()
+
+
+@pytest.mark.parametrize("command", ["start", "change"])
+def test_cli_rejects_overlong_goal_before_creating_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str,
+) -> None:
+    repo = _repo(tmp_path / "repo")
+    monkeypatch.chdir(repo)
+    before = _git(repo, "worktree", "list", "--porcelain")
+    goal = "不应回显的输入" + "长" * (16_385 - len("不应回显的输入"))
+    args = ["start", "--repo", str(repo), "--text", goal] if command == "start" else ["change", goal, "--json"]
+
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code != 0
+    assert _git(repo, "worktree", "list", "--porcelain") == before
+    assert not (repo / "runs").exists()
+    assert not (tmp_path / ".vega-worktrees").exists()
+    assert "自然语言目标不能超过 16384 个字符" in result.output
+    assert "不应回显的输入" not in result.output

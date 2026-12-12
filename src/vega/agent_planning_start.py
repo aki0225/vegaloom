@@ -10,6 +10,7 @@ from .agent_contract import AgentPlan, AgentState, AgentWorkItem
 from .agent_git_worktree import prepare_managed_worktree
 from .agent_persistence import append_agent_trace, save_agent_state
 from .agent_planning import (
+    MAX_PLANNING_GOAL_CHARS,
     PLANNING_CONTEXT_ARTIFACT,
     PLANNING_REQUEST_ARTIFACT,
     PlanningRequest,
@@ -31,7 +32,10 @@ from .runtime_workspace import capture_runtime_workspace
 def start_planning_run(workspace: Path, repo: Path, *, goal: str) -> AgentRun:
     """从自然语言建立同一条 ChangeRun 的只读 Planning 阶段。"""
 
-    user_goal = redact_text(goal.strip())
+    goal = goal.strip()
+    user_goal = redact_text(goal)
+    if max(len(goal), len(user_goal)) > MAX_PLANNING_GOAL_CHARS:
+        raise ValueError(f"自然语言目标不能超过 {MAX_PLANNING_GOAL_CHARS} 个字符")
     if not user_goal:
         raise ValueError("自然语言目标不能为空")
     repo_root = require_git_root(repo)
@@ -45,7 +49,13 @@ def start_planning_run(workspace: Path, repo: Path, *, goal: str) -> AgentRun:
         tracked_revision=revision,
     )
     task_id = f"planning-{uuid4().hex[:16]}"
-    plan = _planning_projection(task_id, user_goal)
+    request = PlanningRequest(
+        task_id=task_id,
+        user_goal=user_goal,
+        source_revision=revision.commit,
+        project_context_sha256=hashlib.sha256(project_context.encode("utf-8")).hexdigest(),
+    )
+    plan = _planning_projection(task_id, request.user_goal)
     run_id, run_dir = create_run_dir(
         workspace,
         (
@@ -76,7 +86,6 @@ def start_planning_run(workspace: Path, repo: Path, *, goal: str) -> AgentRun:
         workspace_fingerprint=snapshot.fingerprint,
         allowed_actions=["replan", "human"],
     )
-    context_sha256 = hashlib.sha256(project_context.encode("utf-8")).hexdigest()
     write_run_metadata(
         run_dir,
         handle.worktree_path,
@@ -87,12 +96,7 @@ def start_planning_run(workspace: Path, repo: Path, *, goal: str) -> AgentRun:
     )
     write_redacted_json(
         run_dir / PLANNING_REQUEST_ARTIFACT,
-        PlanningRequest(
-            task_id=task_id,
-            user_goal=user_goal,
-            source_revision=revision.commit,
-            project_context_sha256=context_sha256,
-        ).model_dump(mode="json"),
+        request.model_dump(mode="json"),
     )
     write_redacted_text(run_dir / PLANNING_CONTEXT_ARTIFACT, project_context)
     save_agent_plan(run_dir, plan)

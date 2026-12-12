@@ -21,11 +21,11 @@ from vega.agent_planning import (
     PlanningObservedFact,
     PlanningProposal,
     PlanningSourceRef,
-    build_planning_prompt,
     parse_planning_proposal_output,
     render_planning_proposal,
     validate_planning_proposal,
 )
+from vega.agent_planning_execution import build_planning_prompt
 from vega.agent_planning_runtime import PlanningProposalRunner
 from vega.agent_recovery import SupervisorAgentRecovery
 from vega.agent_runtime import SupervisorAgentRuntime
