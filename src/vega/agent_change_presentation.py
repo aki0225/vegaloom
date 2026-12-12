@@ -6,10 +6,9 @@ from typing import Literal
 
 from .agent_change_task_card import TaskCardSelection
 from .agent_change_contract import ExecutionWorkItem
-from .agent_change_run import load_change_run_context
 from .agent_contract import AgentPhase, canonical_digest
 from .agent_run import AgentRun
-from .agent_runtime_support import load_agent_bundle
+from .agent_runtime_support import load_agent_bundle_with_context
 from .redaction import redact_text
 from .project_config import load_project_config
 
@@ -74,11 +73,10 @@ def build_change_approval_snapshot(
 ) -> ChangeApprovalSnapshot:
     """生成批准页及其机器绑定，供确认返回后做原子校验。"""
 
-    run_dir, state, plan, metadata = load_agent_bundle(
+    _, state, _, _, context = load_agent_bundle_with_context(
         current.run_dir.parent.parent,
         current.run_dir.name,
     )
-    context = load_change_run_context(run_dir, state, plan, metadata)
     if context is None:
         raise ValueError("当前 Run 缺少 Change Contract")
     contract = context.contract
