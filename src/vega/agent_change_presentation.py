@@ -43,6 +43,7 @@ class ChangeDriverResult:
     safe_actions: tuple[str, ...] = ()
     effective_phase: AgentPhase | None = None
     candidate_sha: str | None = None
+    facts: tuple[str, ...] = ()
 
     @classmethod
     def attention(
@@ -54,11 +55,14 @@ class ChangeDriverResult:
             prefix = "bounded 策略未放行。" if reason_code == "approval.bounded_rejected" else ""
             message = prefix + explanation.reason
         candidate_sha = None
+        facts: tuple[str, ...] = ()
         if (reason_code == "workflow.needs_human" and run and run.state.active_candidate_sha
-                and explanation and explanation.reason_code == "review.acceptance_missing"
+                and explanation and explanation.run_id == run.state.run_id
+                and explanation.reason_code == "review.acceptance_missing"
                 and "review.supplement" in explanation.safe_actions):
             reason_code = explanation.reason_code
             candidate_sha = run.state.active_candidate_sha
+            facts = tuple(explanation.facts)
             message = (
                 "验收材料不足。宿主 AI 请核对原候选，在原授权只读范围内主动独立补验，"
                 "通过 --acceptance-file 提交脱敏记录，在原候选复审一次。"
@@ -66,6 +70,7 @@ class ChangeDriverResult:
         return cls(
             run=run,
             candidate_sha=candidate_sha,
+            facts=facts,
             effective_phase=explanation.phase if explanation else None,
             outcome="attention_required",
             reason_code=reason_code,
@@ -81,7 +86,7 @@ class ChangeDriverResult:
         return {
             "schema_version": 1,
             "run_id": self.run.run_dir.name if self.run is not None else None,
-            **({"candidate_sha": self.candidate_sha} if self.candidate_sha else {}),
+            **({"candidate_sha": self.candidate_sha, "facts": list(self.facts)} if self.candidate_sha else {}),
             "phase": self.effective_phase,
             "effective_phase": self.effective_phase,
             "recorded_phase": self.run.state.phase if self.run is not None else None,

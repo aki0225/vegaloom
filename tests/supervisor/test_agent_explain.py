@@ -521,26 +521,40 @@ def test_recovery_explanation_skips_only_proven_ineligible_queries(
     assert "review.supplement" not in result.safe_actions
 
 
-@pytest.mark.parametrize("eligible", ["acceptance", "recheck"])
+@pytest.mark.parametrize("eligible", ["acceptance", "stale_acceptance", "missing_review_ref", "recheck"])
 def test_recovery_explanation_keeps_full_admission_for_possible_sources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, eligible: str,
 ) -> None:
     import vega.agent_core_recheck as recheck
     import vega.agent_reviewer_timeout_retry as acceptance
+    from vega.review_contract import ReviewVerdict
 
     run_dir = _run_dir(tmp_path)
-    state = _state(phase="needs_human", checkpoint_id="checkpoint-001")
+    state = _state(phase="needs_human", checkpoint_id="checkpoint-001").model_copy(
+        update={"active_candidate_sha": "a" * 40}
+    )
     _write_checkpoint_decision(run_dir, state, reason_code="evidence.core_untrusted")
     _stub_status(monkeypatch, state)
     projection = explain_module.build_agent_status_projection(run_dir, state, _plan())
     projection.observation = SimpleNamespace(risk="passed")
     calls: list[str] = []
+    verdict = ReviewVerdict(verdict="needs_human", needs_human_reason="acceptance_missing", summary="验收材料不足")
+    child_dir = run_dir.parent / "child-loop"
+    review = child_dir / "iterations/01/review-verdict.json"
+    if eligible == "acceptance":
+        review.parent.mkdir(parents=True)
+        review.write_text(verdict.model_dump_json(), encoding="utf-8")
 
     def prepare_acceptance(*args, **kwargs):
         calls.append("acceptance")
         assert kwargs == {"acceptance": True}
-        if eligible != "acceptance":
+        if eligible == "recheck":
             raise ValueError("受控完整准入拒绝补验")
+        return SimpleNamespace(
+            run_dir=run_dir, state=state, candidate_sha="b" * 40 if eligible == "stale_acceptance" else "a" * 40,
+            acceptance_verdict=verdict, child_dir=child_dir,
+            child_state=SimpleNamespace(iterations=[SimpleNamespace(iteration=1)]),
+        )
 
     monkeypatch.setattr(acceptance, "prepare_reviewer_timeout_source", prepare_acceptance)
     monkeypatch.setattr(recheck, "prepare_core_recheck", lambda *args: calls.append("recheck"))
@@ -550,6 +564,7 @@ def test_recovery_explanation_keeps_full_admission_for_possible_sources(
     assert result.reason_code == (
         "review.acceptance_missing" if eligible == "acceptance" else "evidence.core_recheck_available"
     )
+    assert any("绑定候选" in fact for fact in result.facts) == (eligible == "acceptance")
 
 
 def _write_checkpoint_decision(

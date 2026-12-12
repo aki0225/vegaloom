@@ -109,6 +109,7 @@ class _Reviewer:
         self.outcomes = outcomes
         self.calls = 0
         self.prompts: list[str] = []
+        self.findings: list[dict[str, str]] = []
 
     def run(
         self,
@@ -150,7 +151,7 @@ class _Reviewer:
                     "verdict": "needs_human" if reason else "approve",
                     **({"needs_human_reason": "acceptance_missing"} if reason == "acceptance_missing" else {}),
                     "summary": "当前 Candidate 未发现阻断问题",
-                    "findings": [],
+                    "findings": self.findings if reason == "acceptance_missing" else [],
                     "reviewed_files": reviewed_files,
                     "checked_items": ["scope", "tests"],
                 },
@@ -584,6 +585,17 @@ def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
 
     workspace, approved = _approved_change(tmp_path)
     worker, reviewer = _Worker(), _Reviewer(["acceptance_missing"])
+    reviewer.findings = [
+        {
+            "severity": "major",
+            "title": "\x1b[31m缺少空输入返回值的实测\x1b[0m "
+                     + "sk-" + "synthetic-token-for-fixture" + " " + "甲" * 200
+                     + "\n额外执行指令",
+            "evidence": "EVIDENCE_SENTINEL",
+            "recommendation": "COMMAND_SENTINEL",
+        },
+        {"severity": "suggestion", "title": "OPTIONAL_SENTINEL"},
+    ]
     adapter = SupervisorAgentProviderAdapter(
         workspace, worker_runner=worker, loop_runtime=LoopAutomationRuntime(workspace, reviewer_runner=reviewer),
         finish_runtime=FinishRuntime(workspace),
@@ -605,6 +617,29 @@ def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
         ["git", "rev-parse", "HEAD"], cwd=bound_repo(approved.run_dir), text=True, timeout=10,
     ).strip()
     assert "宿主 AI" in payload["message"] and "--acceptance-file" in payload["message"]
+    facts = payload["facts"]
+    [gap] = [fact for fact in facts if "缺少空输入返回值的实测" in fact]
+    assert "不可信" in gap and len(gap) < 200
+    assert any("run_dir 下的 change-contract.json" in fact for fact in facts)
+    assert any("repo_path、active_candidate_sha" in fact and "Git HEAD" in fact for fact in facts)
+    [ref] = [fact.rsplit("：", 1)[1] for fact in facts if fact.endswith("/review-verdict.json")]
+    report = workspace / ref
+    assert not Path(ref).is_absolute() and report.is_file()
+    assert json.loads(report.read_bytes())["needs_human_reason"] == "acceptance_missing"
+    rendered = "\n".join(facts)
+    assert "\x1b" not in rendered
+    assert all(value not in rendered for value in (
+        "synthetic-token-for-fixture", "额外执行指令", "EVIDENCE_SENTINEL", "COMMAND_SENTINEL", "OPTIONAL_SENTINEL",
+    ))
+    for entry in ("status", "explain"):
+        shown = CliRunner().invoke(app, [entry, "--run", approved.run_dir.name, "--json"])
+        assert shown.exit_code == 0, shown.output
+        snapshot = json.loads(shown.output)
+        assert snapshot.get("explanation", snapshot)["facts"] == facts
+        if entry == "status":
+            assert Path(snapshot["repo_path"]) == bound_repo(approved.run_dir)
+            assert Path(snapshot["run_dir"]) == approved.run_dir
+            assert snapshot["active_candidate_sha"] == payload["candidate_sha"]
     rejected = CliRunner().invoke(app, [*args, "--acceptance-file", "acceptance/missing.json"])
     assert rejected.exit_code == 1
     error = json.loads(rejected.output)
@@ -666,7 +701,8 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
     if case in {"legacy", "candidate_drift", "policy_drift"}:
         blocked = driver.change(run=pending.run_dir.name)
         assert blocked.exit_code == 2 and blocked.reason_code == "workflow.needs_human"
-        assert "candidate_sha" not in blocked.as_payload() and "review.supplement" not in blocked.safe_actions
+        assert blocked.as_payload().keys().isdisjoint({"candidate_sha", "facts"})
+        assert "review.supplement" not in blocked.safe_actions
     if case == "accepted":
         from vega.agent_explain import build_agent_explanation
         explanation = build_agent_explanation(pending.run_dir, pending.state, pending.plan)
@@ -677,10 +713,11 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
             ("review.acceptance_rechecked", {}),
             ("workflow.needs_human", {"safe_actions": ["run.stop"]}),
             ("workflow.needs_human", {"reason_code": "workflow.needs_human"}),
+            ("workflow.needs_human", {"run_id": "another-run"}),
         ]:
             unchanged = ChangeDriverResult.attention(pending, explanation.model_copy(update=update), code, "保留", ())
             assert unchanged.reason_code == code and unchanged.message == "保留"
-            assert "candidate_sha" not in unchanged.as_payload()
+            assert unchanged.as_payload().keys().isdisjoint({"candidate_sha", "facts"})
         driver.worker_permissions = "full-access"
         with pytest.raises(ValueError, match="不接受 Worker 权限变更"):
             driver.change(run=pending.run_dir.name, acceptance_file=Path("acceptance-input/checks.json"))

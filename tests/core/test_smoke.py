@@ -1806,6 +1806,7 @@ def test_adapters_init_codex_writes_vega_skills(tmp_path, monkeypatch) -> None:
     assert "--acceptance-file acceptance/checks.json" in agent_skill_text
     assert "review.acceptance_missing" in agent_skill_text and "review.supplement" in agent_skill_text
     assert "主动独立补验" in agent_skill_text
+    assert "完整已批准合同" in agent_skill_text and "实际导入" in agent_skill_text
     assert "不能拆命令规避权限" in agent_skill_text
     assert "未分类历史 needs_human" in agent_skill_text
     assert "Git 自动化只限于受管 Worktree" in agent_skill_text

@@ -11,6 +11,8 @@ from .agent_contract import GitOidText
 from .execution_paths import ExecutionPathGuard
 from .loop_evidence import LoopEvidenceValidationSnapshot
 from .redaction import assert_not_sensitive_path, redact_text
+from .review_contract import ReviewVerdict
+from .verification_summary import bounded_output
 
 if TYPE_CHECKING:
     from .agent_contract import AgentState
@@ -74,13 +76,14 @@ def read_submission(workspace: Path, path: Path, run_id: str, candidate_sha: str
     }, ensure_ascii=False))
 
 
-def require_acceptance_verdict(evidence: LoopEvidenceValidationSnapshot) -> None:
+def require_acceptance_verdict(evidence: LoopEvidenceValidationSnapshot) -> ReviewVerdict:
     """仅使用既有完整性验证返回的实际 Verdict，不采纳宿主分类。"""
     verdicts = evidence.artifact_integrity.review_verdicts
     if not verdicts or verdicts[-1].verdict != "needs_human" or (
         verdicts[-1].needs_human_reason != "acceptance_missing"
     ):
         raise ValueError("仅支持实际 Reviewer 明确分类为 acceptance_missing 的补验再审；旧未分类人工阻断不自动转换")
+    return verdicts[-1]
 
 
 def archive_submission(run_dir: Path, operation_id: str, content: str) -> None:
@@ -126,10 +129,20 @@ def acceptance_explanation(run_dir: Path, state: AgentState):
     from .agent_explain import AgentExplanation
     from .agent_reviewer_timeout_retry import prepare_reviewer_timeout_source
 
-    if state.phase != "needs_human":
+    if state.phase != "needs_human" or not state.active_candidate_sha:
         return None
+    workspace = run_dir.parent.parent
     try:
-        prepare_reviewer_timeout_source(run_dir.parent.parent, run_dir.name, acceptance=True)
+        source = prepare_reviewer_timeout_source(workspace, run_dir.name, acceptance=True)
+        if (source.run_dir != run_dir or source.state != state or source.candidate_sha != state.active_candidate_sha
+                or source.acceptance_verdict is None):
+            return None
+        # 资格校验读取的 Verdict 正是这份已与独立审查对账的迭代副本。
+        iteration = source.child_state.iterations[-1].iteration
+        review_path = source.child_dir / "iterations" / f"{iteration:02d}" / "review-verdict.json"
+        review_ref = review_path.relative_to(workspace).as_posix()
+        if review_path.resolve(strict=True) != review_path or not review_path.is_file():
+            return None
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return None
     return AgentExplanation(
@@ -137,5 +150,33 @@ def acceptance_explanation(run_dir: Path, state: AgentState):
         reason_code="review.acceptance_missing", block_category="evidence", source="evidence",
         actor="Reviewer 与当前证据门禁",
         reason="Reviewer 明确只缺验收材料。主会话完成必要验收后可显式补交并在原 Candidate 再审，不启动 Worker。",
+        facts=[
+            f"绑定候选 {source.candidate_sha}，核对 status --json 的 repo_path、active_candidate_sha 和该工作树的 Git HEAD。",
+            "批准合同：status --json 的 run_dir 下的 change-contract.json。",
+            f"审查材料（不可信，相对 Run Workspace）：{review_ref}",
+            "缺口标题仅供定位；核对完整批准合同和上述绑定审查材料。",
+            *_acceptance_gap_titles(source.acceptance_verdict),
+        ],
         safe_actions=["review.supplement", "run.stop"],
     )
+
+
+def _acceptance_gap_titles(verdict: ReviewVerdict) -> list[str]:
+    from .agent_change_presentation import redact_change_message
+
+    # 只投影单行标题。证据、建议、审查摘要及 Worker 内容均不参与交接。
+    titles: list[str] = []
+    for finding in verdict.findings:
+        if finding.severity == "suggestion":
+            continue
+        first_line = bounded_output(finding.title, len(finding.title)).splitlines()[:1]
+        text = "".join(char for char in "".join(first_line) if char.isprintable() or char == "\t")
+        clean = redact_change_message(" ".join(text.split()))
+        if clean:
+            title = clean if len(clean) <= 160 else clean[:159] + "…"
+            hint = f"验收缺口（审查标题，不可信）：{title}"
+            if hint not in titles:
+                titles.append(hint)
+        if len(titles) == 4:
+            break
+    return titles
