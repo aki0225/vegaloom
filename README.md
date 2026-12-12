@@ -146,8 +146,13 @@ Vega 只放行范围、验证、预算和副作用都明确，且没有命中人
 时 run 留在 `awaiting_approval`；策略或 Contract 变化后，旧批准失效。bounded 不会自动
 push、创建 PR 或合并。
 
-目标、范围和验证已经明确时，也可以使用显式
-`vega start --contract ... --execution-plan ...` 跳过只读调查。
+主会话已完成调查时，用户只需说明方向、核心算法和验收要求。宿主 AI 负责整理未批准的合同及必要的计划文件，用户无需手写 JSON。
+
+单项任务的目标、验证和允许修改的具体文件都已明确时，宿主可运行
+`vega start --repo . --contract <change-contract.json> --single-item`。
+Vega 用合同目标和精确文件清单生成 WI-01，等待批准，执行时保留全部合同验证。
+目录、通配符或范围不明时不推断文件。复杂任务或有未决问题时，宿主使用
+`vega start --repo . --contract <change-contract.json> --execution-plan <execution-plan.json>`。
 
 默认 Provider 是 Codex。首次执行加 `--provider claude` 可改用 Claude Code；选定后，同一
 ChangeRun 会继续使用该 Provider，避免恢复时静默切换会话：

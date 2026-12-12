@@ -49,7 +49,11 @@ vega change "描述目标或 Bug 现象" --worker-permissions <用户选择的�
 先复现再修复通常是工作方法，不默认写成必须证明历史执行顺序的验收条件；确需历史首败记录时，开工前明确合法保存位置和交给 Reviewer 的方式。不能事后用绿测试替代已约定的首败证据。
 显式人工 Contract 可在保留原固定验证的前提下追加用户已授权的本题验证；这不改变 Planner/bounded 的命令登记策略，不以显式入口冒用自动批准。
 
-把主会话已有计划整理为两份 JSON：Change Contract 记录目标、验收、不变量、Non-goals、范围、风险授权和必跑验证；Execution Plan 记录事实、假设、Work Item、实现安排和未决问题。
+用户给出方向、核心算法和验收要求即可，无需编写文件。宿主 AI 负责调查并整理未批准的 Change Contract，写明目标、验收、不变量、Non-goals、范围、风险授权和必跑验证。
+
+单项任务已明确且允许范围只列精确文件时，用 `vega start --repo . --contract <change-contract.json> --single-item`。Vega 按目标和文件清单生成 WI-01，执行时保留全部合同验证，仍需批准。
+
+多项、有未决问题或范围不确定时，由宿主另写 Execution Plan，记录事实、假设、Work Item、实现安排和未决问题。
 
 ```powershell
 vega start --repo . --contract <change-contract.json> --execution-plan <execution-plan.json>
