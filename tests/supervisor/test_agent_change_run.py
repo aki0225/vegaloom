@@ -504,7 +504,7 @@ def test_change_run_handoff_only_reports_changes_after_accepted_checkpoint(
     )
 
 
-def test_change_run_completes_final_work_item(tmp_path: Path) -> None:
+def test_change_run_completes_final_work_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _repo(tmp_path / "repo")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -535,9 +535,10 @@ def test_change_run_completes_final_work_item(tmp_path: Path) -> None:
     approved = runtime.approve(started.run_dir.name, actor="user")
     reviewer = _ReviewerRunner()
     loop_runtime = _ChangeLoopRuntime(workspace, reviewer)
+    worker = _WorkerRunner(["src/one.py"])
     adapter = SupervisorAgentProviderAdapter(
         workspace,
-        worker_runner=_WorkerRunner(["src/one.py"]),
+        worker_runner=worker,
         loop_runtime=loop_runtime,
         finish_runtime=_ChangeFinishRuntime(loop_runtime),
     )
@@ -563,15 +564,38 @@ def test_change_run_completes_final_work_item(tmp_path: Path) -> None:
     }
     assert (result.run_dir / "agent-final-report.md").is_file()
 
-    from vega.agent_change_driver import AgentChangeDriver
     from vega.agent_runtime_support import bound_repo
-    driver = AgentChangeDriver(workspace, repo)
-    assert driver.change(run=result.run_dir.name).outcome == "completed"
+
+    monkeypatch.chdir(workspace)
+    cli = CliRunner()
+    args = ["--run", result.run_dir.name, "--json"]
+    before = {path: (result.run_dir / path).read_bytes() for path in ("agent-state.json", "trace.jsonl")}
+    completed = cli.invoke(app, ["change", *args])
+    assert completed.exit_code == 0, completed.output
+    normal = json.loads(completed.stdout)
+    assert normal["outcome"] == "completed"
+
     (bound_repo(result.run_dir) / "src/one.py").write_text("value = 999\n", encoding="utf-8")
-    stale = driver.change(run=result.run_dir.name)
-    assert stale.outcome == "attention_required"
-    assert stale.reason_code == "workspace.snapshot_stale"
-    assert "run.continue" not in stale.safe_actions
+    status = json.loads(cli.invoke(app, ["status", *args]).stdout)
+    explanation = json.loads(cli.invoke(app, ["explain", *args]).stdout)["explanation"]
+    assert status["agent_phase"] == explanation["phase"] == "needs_human"
+    changed = cli.invoke(app, ["change", *args])
+    assert changed.exit_code == 2, changed.output
+    stale = json.loads(changed.stdout)
+    assert stale["outcome"] == "attention_required"
+    assert stale["reason_code"] == "workspace.snapshot_stale"
+    assert "run.continue" not in stale["safe_actions"]
+    assert stale["phase"] == explanation["phase"]
+    assert normal["phase"] == normal["effective_phase"] == normal["recorded_phase"] == "completed"
+    rejected = cli.invoke(app, ["change", "互斥输入", *args])
+    assert rejected.exit_code == 1
+    error = json.loads(rejected.stdout)
+    for payload in (stale, error):
+        assert payload["phase"] == payload["effective_phase"] == "needs_human"
+        assert payload["recorded_phase"] == "completed"
+    assert error["current_state"]["phase"] == "needs_human"
+    assert worker.calls == reviewer.calls == 1
+    assert all((result.run_dir / path).read_bytes() == data for path, data in before.items())
 
 
 def test_multi_item_change_run_adds_one_final_integration_review(

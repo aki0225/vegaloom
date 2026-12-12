@@ -1104,6 +1104,8 @@ def test_change_json_never_reads_stdin_without_active_run(
         "schema_version": 1,
         "run_id": None,
         "phase": None,
+        "effective_phase": None,
+        "recorded_phase": None,
         "outcome": "attention_required",
         "reason_code": "change.no_active_run",
         "message": "当前仓库没有未完成 ChangeRun，也没有可恢复的 Task Card。",
@@ -1140,6 +1142,7 @@ def test_change_json_never_reads_stdin_without_active_run(
     assert fake_secret not in failed.output
     assert error_payload["message"] == "读取 <redacted-path> 失败，api_key=[REDACTED]"
     assert error_payload["run_id"] is None
+    assert error_payload["phase"] is error_payload["recorded_phase"] is error_payload["effective_phase"] is None
     assert "current_state" not in error_payload
 
 

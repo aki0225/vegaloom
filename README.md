@@ -81,6 +81,9 @@ vega explain
 已确认事实、未知项和安全动作；两者默认优先选择当前仓库唯一未完成的 Run，没有活动任务时
 显示最近更新的终态 Run，也可以用 `--run` 显式指定。
 
+`change --json` 的 `phase` 与 `effective_phase` 同为当前有效阶段，`recorded_phase` 保留持久化阶段。
+例如已完成后工作区发生漂移，前两者为 `needs_human`，后者仍为 `completed`。无法取得可信快照时阶段字段为 `null`。
+
 持久 Codex Worker 首次显式选择权限后沿用同一 Run 的选择；上例也可由用户明确选择
 `--worker-permissions full-access`，需要人工询问则选 `ask`，不宣称继承宿主权限。
 `change` 默认在当前 TTY 请求任务批准。完整的 Codex command/file 审批可在同一终端
