@@ -563,6 +563,7 @@ def test_change_rejects_approval_when_prompted_revision_changes(
                 **_execution_plan().model_dump(mode="json"),
                 "contract_revision": 2,
                 "plan_revision": 2,
+                "unresolved_decisions": ["第三版是否保留旧行为？"],
                 "work_items": [
                     {
                         **_execution_plan().work_items[0].model_dump(mode="json"),
@@ -593,6 +594,7 @@ def test_change_rejects_approval_when_prompted_revision_changes(
     ).change()
 
     assert result.reason_code == "approval.snapshot_changed"
+    assert "确认期间" in result.message and "plan.approve" not in result.safe_actions
     assert result.run is not None
     assert result.run.state.phase == "awaiting_approval"
     contract = ChangeContract.model_validate_json(
@@ -1419,3 +1421,52 @@ def test_verification_retry_keeps_driver_timeout(tmp_path):
     retry = driver._verification_retry("codex")
     assert retry.timeout_seconds == 60
     assert retry.loop_runtime.timeout_seconds == 60
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_change_unresolved_decisions(tmp_path, monkeypatch, drift):
+    repo = _repo(tmp_path / "repo", policy_enabled=True)
+    monkeypatch.chdir(repo)
+    runtime = SupervisorAgentRuntime(repo)
+    plan = _execution_plan()
+    question = "导出时按下单日还是付款日统计？"
+    plan.unresolved_decisions = [
+        question + "\n\x1b[31m\u202e /home/example-private/file",  # repo-path-policy: allow-test-fixture
+        "是否包含退款？" + "长" * 1000,
+        "第三项", "第四项",
+    ]
+    started = runtime.start_change(repo, contract=_contract(), execution_plan=plan)
+    run = started.run_dir.name
+    if drift:
+        (bound_repo(started.run_dir) / "src" / "example.py").write_text("drift", encoding="utf-8")
+    runner = CliRunner()
+    for name in ("status", "explain", "change"):
+        args = [name, "--run", run]
+        if name == "change":
+            args.extend(["--provider", "claude"])
+        result = runner.invoke(app, [*args, "--json"])
+        assert result.exit_code == (2 if name == "change" else 0), result.output
+        data = json.loads(result.stdout)
+        detail = data.get("explanation", data)
+        assert "plan.approve" not in detail["safe_actions"]
+        message = detail["message" if name == "change" else "reason"]
+        if drift:
+            assert question not in message and "Workspace" in message
+        else:
+            assert detail["safe_actions"][0] == "plan.revise"
+            assert question in message and "是否包含退款" in message and "修订" in message
+            assert len(message) < 600 and "第四项" not in message
+            assert not any(value in message for value in ("example-private", "\x1b", "\u202e", "\n"))
+            shown = runner.invoke(app, args)
+            assert shown.exit_code == result.exit_code, shown.output
+            assert question in shown.output and "vega approve" not in shown.output
+    if not drift:
+        driver = AgentChangeDriver(repo, repo, provider="claude", interactive=True,
+                                   confirm=lambda _: pytest.fail("存在未决问题时不应询问批准"))
+        assert driver.change(run=run).exit_code == 2
+        bounded = AgentChangeDriver(repo, repo, provider="claude", approval="bounded").change(run=run)
+        assert bounded.reason_code == "approval.bounded_rejected" and question in bounded.message
+        assert "bounded_approval_rejected" in (started.run_dir / "trace.jsonl").read_text(encoding="utf-8")
+        with pytest.raises(ValueError, match="未解决决策"):
+            runtime.approve(run, actor="user")
+    assert load_agent_bundle(repo, run)[1].phase == "awaiting_approval"
