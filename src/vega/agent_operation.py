@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 from .agent_contract import AgentState, canonical_digest
+from .execution_paths import ExecutionPathGuard
 from .redaction import write_redacted_json_once
 
 
@@ -109,3 +110,37 @@ def bound_operation_kind(
     ):
         raise ValueError("active operation Artifact 身份或类型不一致")
     return operation_kind
+
+
+def matches_worker_dispatch(run_dir: Path, item: dict[str, object]) -> bool:
+    """补读历史进度须同时核对派发前预留的不可变身份和派发后的 Trace。"""
+    work_item = item.get("work_item")
+    if not isinstance(work_item, str) or not work_item.strip():
+        return False
+    operation_id = item.get("operation_id")
+    if not isinstance(operation_id, str) or not operation_id.strip():
+        return False
+    ref = operation_ref(operation_id)
+    refs = item.get("artifact_refs")
+    if not isinstance(refs, list) or refs.count(ref) != 1:
+        return False
+    path = run_dir / ref
+    ExecutionPathGuard(run_dir.parent, path.parent).validate_artifact(path)
+    if path.stat().st_nlink != 1:
+        return False
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    return (
+        isinstance(payload, dict)
+        and type(payload.get("schema_version")) is int
+        and payload["schema_version"] == 1
+        and payload.get("authority") == "agent_operation"
+        and payload.get("operation_kind") == "worker"
+        and payload.get("run_id") == run_dir.name
+        and payload.get("child_run") == item["child_run"]
+        and payload.get("operation_id") == operation_id
+        and payload.get("work_item_id") == work_item
+        and type(payload.get("state_version")) is int
+        and payload["state_version"] > 0
+        and type(item.get("state_version")) is int
+        and payload["state_version"] + 1 == item["state_version"]
+    )

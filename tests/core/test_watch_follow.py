@@ -155,3 +155,127 @@ def test_watch_follow_final_child_tail(
         expected.append(f"- worker / 开始执行命令 / child={second}")
     assert lines[1:-1] == expected
     assert lines[-1] == f"run={parent} status=stopped step=stopped"
+
+
+@pytest.mark.parametrize("case", [
+    "between", "ahead", "json", "missing", "broken", "parent", "child", "operation",
+    "kind", "alias", "linked", "conflict", "wrong_phase", "wrong_ref", "replay",
+    "linked_trace", "conflicting_kind", "wrong_version", "retry_only",
+    "no_item", "blank_item", "bool_schema", "zero_version",
+])
+def test_watch_follow_between_polls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    from vega.agent_operation import operation_ref
+    from vega.progress import RunProgressLog
+
+    monkeypatch.chdir(tmp_path)
+    parent = "20261104-120000-parent"
+    runs = tmp_path / "runs"
+    run_dir = runs / parent
+    (run_dir / "operations").mkdir(parents=True)
+    children = [f"20261104-12000{i}-child" for i in range(1, 4)]
+    first, middle, last = children
+    trace = run_dir / "trace.jsonl"
+    rows = []
+    for i, child in enumerate(children, 1):
+        (runs / child).mkdir()
+        event = {
+            "version": 2, "step": "worker", "event": "command_started",
+            "command": "private-command", "reasoning": "private-reasoning",
+            "ts": f"2026-11-04T12:00:0{i}+00:00",
+        }
+        (runs / child / "progress.jsonl").write_text(
+            (json.dumps(event) + "\n") * (2 if child == middle else 1), encoding="utf-8",
+        )
+        if child == middle and case == "alias":
+            child = f"runs/{child}"
+        op = f"op-{i}"
+        ref = operation_ref(op)
+        identity = {"run_id": parent, "child_run": child, "operation_id": op}
+        rows.append({
+            **identity, "event": "worker_dispatch_committed", "phase": "acting",
+            "state_version": i * 2, "work_item": "WI-01", "artifact_refs": [ref],
+        })
+        payload = {
+            **identity, "authority": "agent_operation", "schema_version": 1,
+            "operation_kind": "worker", "state_version": i * 2 - 1, "work_item_id": "WI-01",
+        }
+        path = run_dir / ref
+        if case == "zero_version" and child == first:
+            payload["state_version"] = 0
+            rows[-1]["state_version"] = 1
+        if child == middle:
+            payload.update({
+                "parent": {"run_id": first}, "child": {"child_run": last},
+                "operation": {"operation_id": "other"}, "kind": {"operation_kind": "verification_retry"},
+            }.get(case, {}))
+            if case == "no_item":
+                del payload["work_item_id"], rows[-1]["work_item"]
+            if case == "blank_item":
+                payload["work_item_id"] = rows[-1]["work_item"] = " "
+            if case == "bool_schema":
+                payload["schema_version"] = True
+            if case == "missing":
+                continue
+            if case == "broken":
+                path.write_text("{", encoding="utf-8")
+                continue
+            if case == "linked":
+                try:
+                    path.symlink_to(tmp_path / "outside.json")
+                    path = tmp_path / "outside.json"
+                except OSError:
+                    pytest.skip("当前环境不允许创建符号链接")
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    if case == "conflict":
+        rows[1]["operation_id"] = rows[0]["operation_id"]
+    if case == "wrong_phase":
+        rows[1]["phase"] = "observing"
+    if case == "wrong_ref":
+        rows[1]["artifact_refs"] = rows[0]["artifact_refs"]
+    if case == "replay":
+        rows.insert(0, rows[1])
+    if case == "wrong_version":
+        rows[1]["state_version"] += 1
+    if case in {"conflicting_kind", "retry_only"}:
+        retry = {**rows[1], "event": "verification_retry_committed", "phase": "observing"}
+        rows[1:2] = [rows[1], retry] if case == "conflicting_kind" else [retry]
+    poll = 0
+    original = RunProgressLog.read
+
+    def read(log):
+        if log.path.parent.name == middle:
+            assert poll == 1 and case in {"between", "ahead"}
+        return original(log)
+
+    def status(*_args):
+        visible = rows if poll or case == "ahead" else rows[:1]
+        trace.write_text("".join(json.dumps(row) + "\n" for row in visible), encoding="utf-8")
+        if poll and case == "linked_trace":
+            try:
+                trace.symlink_to(trace.rename(tmp_path / "outside.jsonl"))
+            except OSError:
+                pytest.skip("当前环境不允许创建符号链接")
+        return {
+            "kind": "agent", "status": "stopped" if poll else "running",
+            "current_step": "stopped" if poll else "acting",
+            "last_child_run": last if poll else first,
+        }
+
+    def advance(_interval):
+        nonlocal poll
+        poll += 1
+        assert poll == 1
+
+    monkeypatch.setattr(RunProgressLog, "read", read)
+    monkeypatch.setattr(cli, "run_status_payload", status)
+    monkeypatch.setattr(cli.time, "sleep", advance)
+    args = ["watch", "--run", parent, "--follow", "--limit", "1"]
+    result = CliRunner().invoke(cli.app, args + (["--json"] if case == "json" else []))
+    assert result.exit_code == 0, result.exception
+    assert "private-" not in result.output
+    if case == "json":
+        assert [json.loads(line)["progress"][0]["child_run"] for line in result.output.splitlines()] == [first, last]
+    else:
+        seen = [line.split("child=")[-1] for line in result.output.splitlines() if "开始执行命令" in line]
+        assert seen == ([first, middle, middle, last] if case in {"between", "ahead"} else [first, last])
