@@ -343,6 +343,102 @@ def test_agent_start_cli_requires_change_contract_and_execution_plan(
     assert state["data"]["phase"] == "awaiting_approval"
 
 
+def test_start_single_item_preserves_contract_and_waits_for_approval(tmp_path, monkeypatch):
+    from vega.agent_runtime_support import load_agent_bundle
+    from vega.host_skills import CODEX_SKILLS
+
+    repo = _repo(tmp_path / "repo")
+    monkeypatch.chdir(tmp_path)
+    contract = _contract()
+    contract.goal = "更新模块并补充测试"
+    contract.authority_envelope.allowed_paths = ["src/one.py", "tests/test_new.py"]
+    contract.required_verification.append("python -m pytest tests/test_new.py -q")
+    Path("contract.json").write_text(contract.model_dump_json(), encoding="utf-8")
+    result = CliRunner().invoke(app, ["start", "--repo", str(repo), "--contract", "contract.json", "--single-item"])
+    assert result.exit_code == 0, result.output
+    [run_dir] = (tmp_path / "runs").iterdir()
+    _, state, plan, _ = load_agent_bundle(tmp_path, run_dir.name)
+    assert state.phase == "awaiting_approval" and not plan.approved and state.active_child_run is None
+    assert ChangeContract.model_validate_json((run_dir / "change-contract.json").read_bytes()) == contract
+    execution = ExecutionPlan.model_validate_json((run_dir / "execution-plan.json").read_bytes())
+    assert execution.work_items == [ExecutionWorkItem(
+        work_item_id="WI-01", objective=contract.goal, likely_files=contract.authority_envelope.allowed_paths,
+    )]
+    assert plan.work_items[0].verification == contract.required_verification
+    assert "--contract <change-contract.json> --single-item" in CODEX_SKILLS["vega-agent"]
+
+
+@pytest.mark.parametrize("case", [
+    "missing-plan", "missing-contract", "text", "plan", "approved", "src/**", "src", "../bad.py",
+    "src/generated/new.py", "docs/outside.md", "link",
+])
+def test_start_single_item_rejects_ambiguous_input_before_run(tmp_path, monkeypatch, case):
+    from vega.agent_change_contract import approve_change_contract
+
+    repo = _repo(tmp_path / "repo")
+    monkeypatch.chdir(tmp_path)
+    contract = _contract()
+    args = ["start", "--repo", str(repo)]
+    if case != "missing-plan":
+        args.append("--single-item")
+    if case != "missing-contract":
+        args.extend(["--contract", "contract.json"])
+    path = "src/one.py"
+    if case == "text":
+        args.extend(["--text", "新目标"])
+    elif case == "plan":
+        Path("plan.json").write_text(_execution_plan().model_dump_json(), encoding="utf-8")
+        args.extend(["--execution-plan", "plan.json"])
+    elif case == "link":
+        try:
+            (repo / "src/link").symlink_to(tmp_path, target_is_directory=True)
+        except OSError:
+            pytest.skip("当前平台无法创建目录符号链接")
+        path = "src/link/new.py"
+    elif case not in {"missing-contract", "missing-plan", "approved"}:
+        path = case
+    if case == "approved":
+        contract.authority_envelope.allowed_paths = [path]
+        contract = approve_change_contract(contract, actor="user")
+    payload = contract.model_dump(mode="json")
+    payload["authority_envelope"]["allowed_paths"] = [path]
+    Path("contract.json").write_text(json.dumps(payload), encoding="utf-8")
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2, result.output
+    assert "No such option" not in result.output
+    assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.parametrize("target", ["src/pkg", "src/link", "src/link/sub.py", "invalid-yaml"])
+def test_single_item_checks_committed_baseline_before_run(tmp_path, monkeypatch, target):
+    repo = _repo(tmp_path / "repo")
+    if target == "invalid-yaml":
+        (repo / ".vega.yaml").write_text("scope: [PRIVATE_CONFIG_VALUE", encoding="utf-8")
+    elif target == "src/pkg":
+        (repo / "src/pkg").mkdir()
+        (repo / "src/pkg/app.py").touch()
+    else:
+        try:
+            (repo / "src/link").symlink_to("one.py")
+        except OSError:
+            pytest.skip("当前平台无法创建符号链接")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "固定待检查的基线")
+    if target == "src/pkg":
+        (repo / "src/pkg").rename(tmp_path / "moved")
+    elif target != "invalid-yaml":
+        (repo / "src/link").unlink()
+    monkeypatch.chdir(tmp_path)
+    contract = _contract()
+    contract.authority_envelope.allowed_paths = ["src/one.py" if target == "invalid-yaml" else target]
+    Path("contract.json").write_text(contract.model_dump_json(), encoding="utf-8")
+    result = CliRunner().invoke(app, ["start", "--repo", str(repo), "--contract", "contract.json", "--single-item"])
+    assert result.exit_code == 2, result.output
+    assert (".vega.yaml" if target == "invalid-yaml" else "--execution-plan") in _ANSI_ESCAPE_PATTERN.sub("", result.output)
+    assert "PRIVATE_CONFIG_VALUE" not in result.output
+    assert not (tmp_path / "runs").exists()
+
+
 def test_agent_start_cli_rejects_removed_legacy_plan_entry(
     tmp_path: Path,
     monkeypatch,
