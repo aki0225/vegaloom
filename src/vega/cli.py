@@ -236,7 +236,10 @@ def watch(
         was_first = first
         try:
             payload = run_status_payload(Path.cwd(), run_dir.name)
-            items = progress_items_for_run(Path.cwd(), run_dir, payload)
+            items = progress_items_for_run(
+                Path.cwd(), run_dir, payload,
+                follow_cursor=cursor if follow and not json_output else None,
+            )
         except (FileNotFoundError, ValueError) as exc:
             raise typer.BadParameter(str(exc)) from exc
         status_value = safe_run_status(payload["status"])

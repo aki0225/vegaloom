@@ -14,6 +14,7 @@ class ProgressCursor:
 
     def __init__(self) -> None:
         self._seen: Counter[str] = Counter()
+        self.last_child_run: str | None = None
 
     def advance(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         occurrences: Counter[str] = Counter()
@@ -33,7 +34,17 @@ def progress_items_for_run(
     workspace: Path,
     run_dir: Path,
     status_payload: dict[str, Any],
+    *,
+    follow_cursor: ProgressCursor | None = None,
 ) -> list[dict[str, Any]]:
-    if status_payload["kind"] == "agent":
-        return agent_progress_items(workspace, run_dir, status_payload)
-    return RunProgressLog(run_dir).read()
+    if status_payload["kind"] != "agent":
+        if follow_cursor is not None:
+            follow_cursor.last_child_run = None
+        return RunProgressLog(run_dir).read()
+    items, child_run = agent_progress_items(
+        workspace, run_dir, status_payload,
+        previous_child_run=follow_cursor.last_child_run if follow_cursor else None,
+    )
+    if follow_cursor is not None:
+        follow_cursor.last_child_run = child_run
+    return items
