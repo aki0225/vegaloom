@@ -68,7 +68,8 @@ def test_planning_prompt_requires_exact_registered_verification_commands() -> No
     assert "unresolved_questions 只填写会阻止合同成立" in prompt
     assert "不能仅因尚未验证就阻止批准" in prompt
     assert "kind=command 时 command 必须逐字填写" in prompt
-    assert "只填写在固定 revision 中核实过的行号" in prompt
+    assert "无定位行号时 path、line_start、line_end 填 null" in prompt
+    assert "只填写在固定 revision 中核实过的行号，未核实时 line_start、line_end 填 null" in prompt
 
 
 def test_planning_output_discards_invalid_optional_source_ref(
@@ -1005,3 +1006,58 @@ def _git(repo: Path, *args: str) -> str:
         encoding="utf-8",
     )
     return result.stdout.strip()
+
+
+@pytest.mark.parametrize(("source_path", "line_end", "blank", "error"), [
+    pytest.param("src/missing.py", None, False, None, id="missing-hint"),
+    pytest.param("src/example.py", None, False, None, id="existing-hint"),
+    pytest.param(".env", None, False, "拒绝读取敏感路径", id="sensitive"),
+    pytest.param("../outside.py", None, False, "observed_facts", id="outside"),
+    pytest.param(None, None, True, "observed_facts", id="blank-command"),
+    pytest.param("src/example.py", 2, False, None, id="valid-location"),
+    pytest.param("src/missing.py", 2, False, "在 source revision 中不存在", id="missing-location"),
+    pytest.param("src/example.py", 99, False, "所有事实均失去来源", id="line-outside-file"),
+])
+def test_planning_command_reference_preserves_verified_locations(
+    tmp_path: Path, source_path: str | None, line_end: int | None,
+    blank: bool, error: str | None,
+) -> None:
+    repo = _repo(tmp_path / "repo")
+    runtime = SupervisorAgentRuntime(tmp_path)
+    started = runtime.start_planning(repo, goal="修复示例函数")
+    proposal = _proposal_for_run(started.run_dir)
+    command = "git ls-tree --name-only HEAD -- src/missing.py"
+    payload = proposal.model_dump(mode="json")
+    payload["observed_facts"][0]["refs"] = [{
+        "kind": "command", "command": " " if blank else command,
+        "path": source_path, "line_start": 1 if line_end is not None else None,
+        "line_end": line_end, "summary": "记录只读查询结果",
+    }]
+
+    result = PlanningProposalRunner(
+        tmp_path, runner=_StaticRunner(json.dumps(payload)),
+    ).run(started.run_dir.name, timeout_seconds=60)
+
+    artifact = result.run_dir / "planning-proposal.json"
+    if error:
+        assert not artifact.exists()
+        assert error in runtime.status(result.run_dir.name)
+        return
+    saved = PlanningProposal.model_validate_json(artifact.read_bytes())
+    [fact] = saved.observed_facts
+    [ref] = fact.refs
+    assert fact.statement == proposal.observed_facts[0].statement
+    assert ref.kind == "command" and ref.command == command
+    assert ref.path == (source_path if line_end is not None else None)
+    assert ref.line_end == line_end
+    if line_end is None:
+        report = (result.run_dir / "planning-proposal.md").read_text(encoding="utf-8")
+        assert f"`{command}`" in report
+    if source_path == "src/missing.py":
+        # 已发布校验仍拒绝保留不存在的路径，清理只发生在首次解析。
+        fact.refs = [ref.model_copy(update={"path": source_path})]
+        with pytest.raises(ValueError, match="在 source revision 中不存在"):
+            validate_planning_proposal(
+                repo, saved, task_id=saved.task_id,
+                user_goal=saved.user_goal, source_revision=saved.source_revision,
+            )

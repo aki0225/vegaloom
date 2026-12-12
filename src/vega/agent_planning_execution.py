@@ -114,11 +114,12 @@ def build_planning_prompt(
                 "- proposal_revision 固定填写 1；重试次数不是 Proposal revision，"
                 "不得随 Planning attempt 增长。",
                 "- 已确认事实与根因假设分开写，每条事实至少附一个可追查来源。"
-                "只填写在固定 revision 中核实过的行号，未核实时省略行号。",
+                "只填写在固定 revision 中核实过的行号，未核实时 line_start、line_end 填 null。",
                 "- 确定候选文件前，先根据项目上下文中的 AGENTS.md 规则索引读取"
                 "该文件适用的根规则和目录规则；不要假设 Provider 已自动发现。",
                 "- command 引用只记录本轮实际执行的只读命令及结果摘要，不算验证通过证据。",
                 "- kind=command 时 command 必须逐字填写实际执行的命令，不能为 null；"
+                "无定位行号时 path、line_start、line_end 填 null，以命令本身作为来源；"
                 "未保留命令文本的观察不要写成 command 引用。",
                 "- verification_suggestions、每个 Work Item 的 verification 和 "
                 "additional_check_suggestions 只能逐字复制下方“显式验证命令”；"

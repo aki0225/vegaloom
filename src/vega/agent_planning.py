@@ -253,16 +253,18 @@ def parse_bound_planning_proposal(
     dropped_refs = 0
     line_counts: dict[str, int] = {}
     for fact in proposal.observed_facts:
-        refs = [
-            ref for ref in fact.refs
-            if _validate_source_ref(repo, request.source_revision, ref, line_counts, omit_out_of_range=True)
-        ]
+        refs = []
+        for ref in fact.refs:
+            if ref.kind == "command" and ref.path is not None and ref.line_start is None:
+                assert_not_sensitive_path(ref.path)
+                ref = ref.model_copy(update={"path": None})
+            if _validate_source_ref(repo, request.source_revision, ref, line_counts, omit_out_of_range=True):
+                refs.append(ref)
         dropped_refs += len(fact.refs) - len(refs)
         if refs:
             facts.append(fact.model_copy(update={"refs": refs}))
-    if not dropped_refs:
-        return proposal
-    report(f"Planning Proposal 已忽略 {dropped_refs} 条来源引用（行号越过固定版本文件范围）")
+    if dropped_refs:
+        report(f"Planning Proposal 已忽略 {dropped_refs} 条来源引用（行号越过固定版本文件范围）")
     if not facts:
         raise ValueError("Planning Proposal 所有事实均失去来源")
     return proposal.model_copy(update={"observed_facts": facts})
