@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 
@@ -222,6 +223,33 @@ class PlanningRequest(StrictAgentModel):
     project_context_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+def parse_bound_planning_proposal(
+    output: str, repo: Path, request: PlanningRequest, report: Callable[[str], None],
+) -> PlanningProposal:
+    """仅在首次发布前过滤 Planner 输出中的无效可选引用。"""
+    proposal, invalid_refs = parse_planning_proposal_output(output)
+    _validate_planning_identity(proposal, request.task_id, request.user_goal, request.source_revision)
+    if invalid_refs:
+        report(f"Planning Proposal 已忽略 {invalid_refs} 条来源引用（结构无效）")
+    facts = []
+    dropped_refs = 0
+    line_counts: dict[str, int] = {}
+    for fact in proposal.observed_facts:
+        refs = [
+            ref for ref in fact.refs
+            if _validate_source_ref(repo, request.source_revision, ref, line_counts, omit_out_of_range=True)
+        ]
+        dropped_refs += len(fact.refs) - len(refs)
+        if refs:
+            facts.append(fact.model_copy(update={"refs": refs}))
+    if not dropped_refs:
+        return proposal
+    report(f"Planning Proposal 已忽略 {dropped_refs} 条来源引用（行号越过固定版本文件范围）")
+    if not facts:
+        raise ValueError("Planning Proposal 所有事实均失去来源")
+    return proposal.model_copy(update={"observed_facts": facts})
+
+
 def validate_planning_proposal(
     repo: Path,
     proposal: PlanningProposal,
@@ -232,15 +260,22 @@ def validate_planning_proposal(
 ) -> None:
     """把 Proposal 绑定到当前任务与固定 Git revision，并核对路径引用。"""
 
+    _validate_planning_identity(proposal, task_id, user_goal, source_revision)
+    line_counts: dict[str, int] = {}
+    for fact in proposal.observed_facts:
+        for ref in fact.refs:
+            _validate_source_ref(repo, source_revision, ref, line_counts)
+
+
+def _validate_planning_identity(
+    proposal: PlanningProposal, task_id: str, user_goal: str, source_revision: str,
+) -> None:
     if proposal.task_id != task_id:
         raise ValueError("Planning Proposal 绑定了其他 task_id")
     if proposal.user_goal != user_goal:
         raise ValueError("Planning Proposal 改写了用户原始目标")
     if proposal.source_revision.lower() != source_revision.lower():
         raise ValueError("Planning Proposal 的 source_revision 已漂移")
-    for fact in proposal.observed_facts:
-        for ref in fact.refs:
-            _validate_source_ref(repo, source_revision, ref)
 
 
 def validate_published_planning_proposal(
@@ -330,7 +365,8 @@ def build_planning_prompt(
                 "本指令给出的值；目标摘要只能写入 contract_proposal.goal。",
                 "- proposal_revision 固定填写 1；重试次数不是 Proposal revision，"
                 "不得随 Planning attempt 增长。",
-                "- 已确认事实与根因假设分开写；每条事实至少附一个可追查来源。",
+                "- 已确认事实与根因假设分开写，每条事实至少附一个可追查来源。"
+                "只填写在固定 revision 中核实过的行号，未核实时省略行号。",
                 "- 确定候选文件前，先根据项目上下文中的 AGENTS.md 规则索引读取"
                 "该文件适用的根规则和目录规则；不要假设 Provider 已自动发现。",
                 "- command 引用只记录本轮实际执行的只读命令及结果摘要，不算验证通过证据。",
@@ -414,24 +450,28 @@ def _validate_source_ref(
     repo: Path,
     source_revision: str,
     ref: PlanningSourceRef,
-) -> None:
+    line_counts: dict[str, int],
+    *,
+    omit_out_of_range: bool = False,
+) -> bool:
     if ref.path is None:
-        return
-    assert_not_sensitive_path(ref.path)
-    try:
-        payload = run_git_bytes(
-            repo,
-            ["git", "show", f"{source_revision}:{ref.path}"],
-        )
-    except RuntimeError as exc:
-        raise ValueError(f"Planning 引用在 source revision 中不存在：{ref.path}") from exc
-    if ref.line_start is None:
-        return
-    line_count = max(1, len(payload.splitlines()))
-    if ref.line_end is None or ref.line_end > line_count:
+        return True
+    if ref.path not in line_counts:
+        assert_not_sensitive_path(ref.path)
+        try:
+            payload = run_git_bytes(repo, ["git", "show", f"{source_revision}:{ref.path}"])
+        except RuntimeError as exc:
+            raise ValueError(f"Planning 引用在 source revision 中不存在：{ref.path}") from exc
+        line_counts[ref.path] = len(payload.splitlines())
+    # 保留已发布提案对空文件首行的原有校验口径。
+    line_count = line_counts[ref.path] if omit_out_of_range else max(1, line_counts[ref.path])
+    if ref.line_start is not None and (ref.line_end is None or ref.line_end > line_count):
+        if omit_out_of_range:
+            return False
         raise ValueError(
             f"Planning 引用行号越过文件范围：{ref.path}:{ref.line_start}-{ref.line_end}"
         )
+    return True
 
 
 def _normalize_repo_path(value: str) -> str:

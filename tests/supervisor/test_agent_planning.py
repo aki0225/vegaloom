@@ -23,6 +23,7 @@ from vega.agent_planning import (
     PlanningSourceRef,
     build_planning_prompt,
     parse_planning_proposal_output,
+    render_planning_proposal,
     validate_planning_proposal,
 )
 from vega.agent_planning_runtime import PlanningProposalRunner
@@ -67,6 +68,7 @@ def test_planning_prompt_requires_exact_registered_verification_commands() -> No
     assert "unresolved_questions 只填写会阻止合同成立" in prompt
     assert "不能仅因尚未验证就阻止批准" in prompt
     assert "kind=command 时 command 必须逐字填写" in prompt
+    assert "只填写在固定 revision 中核实过的行号" in prompt
 
 
 def test_planning_output_discards_invalid_optional_source_ref(
@@ -211,8 +213,61 @@ def test_planning_runner_publishes_proposal_without_starting_worker(
     assert "Planning Proposal 已生成" in status
 
 
+@pytest.mark.parametrize(("case", "error"), [
+    ("mixed", None),
+    ("all_out_of_range", "所有事实均失去来源"),
+    ("missing", "在 source revision 中不存在"),
+    ("sensitive", "拒绝读取敏感路径"),
+    ("revision", "source_revision 已漂移"),
+    ("identity", "绑定了其他 task_id"),
+])
+def test_planning_runner_filters_only_out_of_range_source_locations(
+    tmp_path: Path, case: str, error: str | None,
+) -> None:
+    repo = _repo(tmp_path / "repo")
+    runtime = SupervisorAgentRuntime(tmp_path)
+    started = runtime.start_planning(repo, goal="修复示例函数")
+    proposal = _proposal_for_run(started.run_dir)
+    fact = proposal.observed_facts[0]
+    invalid = fact.refs[0].model_copy(update={"line_end": 99})
+    fact.refs.append(invalid)
+    proposal.observed_facts.append(PlanningObservedFact(statement="仅有越界来源", refs=[invalid]))
+    if case == "all_out_of_range":
+        fact.refs.pop(0)
+    if case in {"missing", "sensitive"}:
+        invalid.path = "missing.py" if case == "missing" else ".env"
+    if case == "revision":
+        proposal.source_revision = "0" * 40
+    if case == "identity":
+        proposal.task_id = "different-task"
+    events: list[str] = []
+
+    result = PlanningProposalRunner(
+        tmp_path, runner=_StaticRunner(proposal.model_dump_json()), event_reporter=events.append,
+    ).run(started.run_dir.name, timeout_seconds=60)
+
+    artifact = result.run_dir / "planning-proposal.json"
+    drops = [event for event in events if "已忽略" in event]
+    if case in {"mixed", "all_out_of_range"}:
+        assert drops == ["Planning Proposal 已忽略 2 条来源引用（行号越过固定版本文件范围）"]
+    else:
+        assert not drops
+    if error:
+        assert not artifact.exists()
+        assert error in (result.run_dir / "status-card.md").read_text(encoding="utf-8")
+        return
+    saved = PlanningProposal.model_validate_json(artifact.read_bytes())
+    assert saved.observed_facts == [fact.model_copy(update={"refs": fact.refs[:1]})]
+    assert saved.source_revision == proposal.source_revision
+    assert saved.contract_proposal == proposal.contract_proposal
+    assert saved.execution_plan == proposal.execution_plan
+    assert result.state.active_child_run is None
+    assert result.state.contract_revision is None
+
+
+@pytest.mark.parametrize("changed", ["report", "source_ref"])
 def test_planning_runner_rejects_incomplete_published_proposal(
-    tmp_path: Path,
+    tmp_path: Path, changed: str,
 ) -> None:
     repo = _repo(tmp_path / "repo")
     workspace = tmp_path / "workspace"
@@ -227,17 +282,19 @@ def test_planning_runner_rejects_incomplete_published_proposal(
         runner=_StaticRunner(proposal.model_dump_json()),
     )
     published = runner.run(started.run_dir.name, timeout_seconds=60)
-    (published.run_dir / "planning-proposal.md").write_text(
-        "损坏的报告\n",
-        encoding="utf-8",
-    )
+    report = published.run_dir / "planning-proposal.md"
+    if changed == "source_ref":
+        proposal.observed_facts[0].refs[0].line_end = 99
+        (published.run_dir / "planning-proposal.json").write_text(proposal.model_dump_json(), encoding="utf-8")
+        report.write_text(render_planning_proposal(proposal), encoding="utf-8")
+    else:
+        report.write_text("损坏的报告\n", encoding="utf-8")
 
     result = runner.run(started.run_dir.name, timeout_seconds=60)
 
     assert result.state.phase == "needs_human"
-    assert "报告与结构化 Artifact 不一致" in SupervisorAgentRuntime(
-        workspace
-    ).status(result.run_dir.name)
+    reason = "行号越过文件范围" if changed == "source_ref" else "报告与结构化 Artifact 不一致"
+    assert reason in SupervisorAgentRuntime(workspace).status(result.run_dir.name)
 
 
 def test_planning_runner_fails_closed_when_read_only_workspace_changes(
