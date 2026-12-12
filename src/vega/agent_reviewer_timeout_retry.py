@@ -194,6 +194,7 @@ def prepare_reviewer_timeout_source(
         or not source_observation.workspace_explained
         or source_observation.plan_contradicted
         or source_observation.workspace_fingerprint != before.fingerprint
+        or sorted(source_observation.changed_files) != sorted(before.changed_files)
     ):
         raise ValueError("Reviewer timeout Observation 不满足自动恢复前提")
     candidate, candidate_ref = _bound_timeout_candidate(
@@ -207,8 +208,15 @@ def prepare_reviewer_timeout_source(
         contract=context.contract,
         execution_plan=context.execution_plan,
     )
-    if sorted(candidate.changed_files) != sorted(source_observation.changed_files):
-        raise ValueError("Reviewer timeout Candidate 与 Observation 文件清单不一致")
+    # Observation 覆盖累计改动，原始 Core 只核验本次 Candidate 相对父提交的改动。
+    if (
+        candidate.work_item_id != state.current_work_item
+        or candidate.parent_sha != state.accepted_checkpoint_sha
+        or child_state.initial_head_sha != candidate.candidate_sha
+        or child_state.comparison_base_sha != candidate.parent_sha
+        or child_state.comparison_paths != candidate.changed_files
+    ):
+        raise ValueError("Reviewer timeout Candidate 与原始 Core 比较基线不一致")
     _require_candidate_not_retried(run_dir, candidate.candidate_sha)
     source_summary_ref, source_claim, source_finish_sha256 = (
         _reviewer_timeout_source_artifacts(

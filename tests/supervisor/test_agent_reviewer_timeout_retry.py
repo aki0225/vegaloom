@@ -63,7 +63,8 @@ def test_acceptance_rejects_failed_verification_before_workspace_capture(tmp_pat
 
 
 class _Worker:
-    def __init__(self) -> None:
+    def __init__(self, second_target: str = "src/one.py") -> None:
+        self.second_target = second_target
         self.calls = 0
 
     def run(
@@ -80,7 +81,7 @@ class _Worker:
         assert execution_context is not None
         controller = ExecutionController(execution_context)
         controller.prepare(["fake-worker"], 60)
-        target = repo_path / "src/one.py"
+        target = repo_path / (self.second_target if self.calls else "src/one.py")
         self.calls += 1
         target.write_text(
             f"value = {self.calls}\n",
@@ -160,27 +161,31 @@ class _Reviewer:
 
 
 @pytest.mark.parametrize(
-    ("work_item_count", "first_failure"),
-    [(1, False), (2, False), pytest.param(1, True, id="repair-before-timeout")],
+    ("work_item_count", "first_failure", "later_timeout"),
+    [pytest.param(1, False, False, id="1-False"), pytest.param(2, False, False, id="2-False"),
+     pytest.param(1, True, False, id="repair-before-timeout"),
+     pytest.param(2, False, True, id="second-item-timeout")],
 )
 def test_timeout_retries_once(
     tmp_path: Path,
     work_item_count: int,
     first_failure: bool,
+    later_timeout: bool,
 ) -> None:
     # 读取源码而非导入，避免两次同长度写入命中 Python 字节码缓存。
     verification = (
         'python -c "from pathlib import Path; exec(Path(\'src/one.py\').read_text()); assert value == 2"'
         if first_failure else "python -m compileall -q src"
     )
+    second_target = "src/two.py" if later_timeout else "src/one.py"
     workspace, approved = _approved_change(
-        tmp_path, work_item_count=work_item_count, verification=verification,
+        tmp_path, work_item_count=work_item_count, verification=verification, second_target=second_target,
     )
     contract_before = (approved.run_dir / "change-contract.json").read_bytes()
     reviewer = _Reviewer(
-        (["success"] if first_failure else []) + ["timed_out", "success", "success"]
+        (["success"] if first_failure or later_timeout else []) + ["timed_out", "success", "success"]
     )
-    worker = _Worker()
+    worker = _Worker(second_target)
     loop = LoopAutomationRuntime(workspace, reviewer_runner=reviewer)
 
     result = SupervisorAgentProviderAdapter(
@@ -212,6 +217,16 @@ def test_timeout_retries_once(
         ).read_text(encoding="utf-8")
     )
     assert operation["reviewer_retry_attempt"] == 1
+    if later_timeout:
+        dispatches = [row for row in trace if row["event"] == "worker_dispatch_committed"]
+        assert len(dispatches) == 2
+        assert operation["child_run"] == dispatches[-1]["child_run"]
+        assert operation["source_operation_id"] == dispatches[-1]["operation_id"]
+        integration, = (result.run_dir / "integration-reviews").glob("*.json")
+        review = json.loads(integration.read_text(encoding="utf-8"))
+        assert review["status"] == "approve"
+        assert review["candidate_sha"] == operation["candidate_sha"] == result.state.accepted_checkpoint_sha
+        assert review["batches"][0]["files"] == ["src/one.py", "src/two.py"]
     assert result.state.active_candidate_sha is None
     assert (result.run_dir / "change-contract.json").read_bytes() == contract_before
     if first_failure:
@@ -244,6 +259,41 @@ def test_timeout_retries_once(
         assert budget.auto_replans_used == 0
         assert budget.max_repair_rounds == contract.authority_envelope.max_repair_rounds
         assert budget.max_verification_retries == 1
+
+
+def test_later_timeout_rejects_mismatched_evidence_and_overlapping_history(tmp_path: Path) -> None:
+    from vega.agent_verification_retry import SupervisorAgentVerificationRetry
+
+    workspace, approved = _approved_change(tmp_path, work_item_count=2)
+    worker = _Worker()
+    reviewer = _Reviewer(["success", "timed_out"])
+    loop = LoopAutomationRuntime(workspace, reviewer_runner=reviewer)
+    run = approved.run_dir.name
+    blocked = SupervisorAgentProviderAdapter(
+        workspace, worker_runner=worker, loop_runtime=loop,
+    ).run(run, timeout_seconds=60)
+    assert blocked.state.phase == "needs_human" and blocked.state.current_work_item == "WI-02"
+    source = reviewer_timeout_retry.prepare_reviewer_timeout_source(workspace, run)
+    observation = blocked.run_dir / f"observations/{source.source_observation.observation_id}.json"
+    child = source.child_dir / "state.json"
+    for path, field, value, reason in (
+        (observation, "changed_files", ["src/one.py", "src/two.py"], "Observation 不满足"),
+        (child, "initial_head_sha", "a" * 40, "Core 比较基线"),
+        (child, "comparison_base_sha", "b" * 40, "Core 比较基线"),
+        (child, "comparison_paths", ["src/two.py"], "Core 比较基线"),
+    ):
+        original = path.read_bytes()
+        path.write_text(json.dumps({**json.loads(original), field: value}), encoding="utf-8")
+        with pytest.raises(ValueError, match=reason):
+            reviewer_timeout_retry.prepare_reviewer_timeout_source(workspace, run)
+        path.write_bytes(original)
+
+    retry = SupervisorAgentVerificationRetry(workspace, loop_runtime=loop, timeout_seconds=60)
+    with pytest.raises(ValueError, match="无法可靠归因"):
+        retry.run(run, retry_reason="reviewer_timeout")
+    assert worker.calls == reviewer.calls == 2
+    assert not any(row["event"] == "verification_retry_committed"
+                   for row in read_agent_trace(blocked.run_dir / "trace.jsonl"))
 
 
 def test_run_attempt_recovers_timeout_without_starting_next_worker(tmp_path: Path) -> None:
@@ -398,7 +448,7 @@ def test_retry_role_is_independent(
 def _approved_change(
     tmp_path: Path,
     *, work_item_count: int = 1, max_verification_retries: int = 1,
-    verification: str = "python -m compileall -q src",
+    verification: str = "python -m compileall -q src", second_target: str = "src/one.py",
 ) -> tuple[Path, object]:
     repo = _repo(tmp_path / "repo")
     if verification != "python -m compileall -q src":
@@ -418,7 +468,7 @@ def _approved_change(
         required_verification=["python -m compileall -q src"],
         authority_envelope=ChangeAuthorityEnvelope(
             allowed_paths=["src/**"],
-            max_changed_files=1,
+            max_changed_files=len({"src/one.py", second_target}),
             max_review_rounds=4,
             max_verification_retries=max_verification_retries,
         ),
@@ -437,8 +487,8 @@ def _approved_change(
     )
     if work_item_count == 2:
         plan.work_items.append(ExecutionWorkItem(
-            work_item_id="WI-02", objective="继续更新 src/one.py",
-            likely_files=["src/one.py"], depends_on=["WI-01"],
+            work_item_id="WI-02", objective=f"继续更新 {second_target}",
+            likely_files=[second_target], depends_on=["WI-01"],
             verification=["python -m compileall -q src"],
         ))
     started = runtime.start_change(
@@ -474,7 +524,8 @@ def _repo(path: Path) -> Path:
     )
     (path / "src").mkdir()
     (path / "src" / "__init__.py").write_text("", encoding="utf-8")
-    (path / "src" / "one.py").write_text("value = 0\n", encoding="utf-8")
+    for name in ("one.py", "two.py"):
+        (path / "src" / name).write_text("value = 0\n", encoding="utf-8")
     _git(path, "add", ".")
     _git(path, "commit", "-m", "测试：初始化仓库")
     return path
