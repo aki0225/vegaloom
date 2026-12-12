@@ -82,7 +82,10 @@ class _AppServerClient:
         self.rpc.notify("initialized")
     def _open_thread(self) -> None:
         state = load_provider_sessions(self.run_dir)
-        handle = state.handles[self.invocation.role_key]
+        handle = state.handles.get(self.invocation.role_key)
+        if (handle is None or handle.role != self.invocation.role_key or handle.provider != "codex"
+                or handle.owner != "vega" or handle.lifecycle != "active"):
+            raise RuntimeError("App Server Thread 请求缺少当前受管会话绑定")
         params = {
             "cwd": self.invocation.repo_path,
             "sandbox": self.invocation.sandbox,
@@ -120,9 +123,13 @@ class _AppServerClient:
         thread_id = thread.get("id") if isinstance(thread, dict) else None
         if not isinstance(thread_id, str) or not thread_id:
             raise RuntimeError("App Server 未返回 Thread ID")
-        self.thread_id = thread_id
+        if handle.thread_id is not None and thread_id != handle.thread_id:
+            raise RuntimeError("App Server 恢复返回的 Thread ID 与原绑定不一致")
         def mutation(session_state) -> None:
-            current = session_state.handles[self.invocation.role_key]
+            current = session_state.handles.get(self.invocation.role_key)
+            if (current != handle or session_state.worker_permission_mode != state.worker_permission_mode
+                    or session_state.worker_permission_source != state.worker_permission_source):
+                raise RuntimeError("App Server Thread 请求期间会话绑定或权限发生变化")
             current.thread_id = thread_id
             current.sandbox = sandbox
             current.approval_policy = approval_policy
@@ -131,6 +138,7 @@ class _AppServerClient:
             current.last_event = "thread_ready"
             current.updated_at = utc_now()
         mutate_provider_sessions(self.run_dir, "agent.session", mutation)
+        self.thread_id = thread_id
         _emit_progress("thread_ready")
     def _start_turn(self, prompt: str) -> None:
         assert self.thread_id is not None

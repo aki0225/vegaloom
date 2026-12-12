@@ -577,6 +577,42 @@ def _git(repo: Path, *args: str) -> None:
     assert process.returncode == 0, process.stderr
 
 
+def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+    from vega.cli_entrypoint import app
+    import vega.agent_change_driver as driver
+
+    workspace, approved = _approved_change(tmp_path)
+    worker, reviewer = _Worker(), _Reviewer(["acceptance_missing"])
+    adapter = SupervisorAgentProviderAdapter(
+        workspace, worker_runner=worker, loop_runtime=LoopAutomationRuntime(workspace, reviewer_runner=reviewer),
+        finish_runtime=FinishRuntime(workspace),
+    )
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(driver, "ensure_change_provider_ready", lambda _: None)
+    monkeypatch.setattr(
+        driver, "run_change_worker", lambda _, current, *a, **kw: adapter.run(current.run_dir.name, timeout_seconds=60),
+    )
+    args = ["change", "--run", approved.run_dir.name, "--json"]
+    result = CliRunner().invoke(app, [*args, "--worker-permissions", "ask"])
+    assert result.exit_code == 2, result.output
+    payload = json.loads(result.output)
+    assert payload["reason_code"] == "review.acceptance_missing"
+    assert "review.supplement" in payload["safe_actions"]
+    assert payload["run_id"] == approved.run_dir.name
+    from vega.agent_runtime_support import bound_repo
+    assert payload["candidate_sha"] == subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=bound_repo(approved.run_dir), text=True, timeout=10,
+    ).strip()
+    assert "宿主 AI" in payload["message"] and "--acceptance-file" in payload["message"]
+    rejected = CliRunner().invoke(app, [*args, "--acceptance-file", "acceptance/missing.json"])
+    assert rejected.exit_code == 1
+    error = json.loads(rejected.output)
+    assert error["reason_code"] == "change.request_failed" and "candidate_sha" not in error
+    assert error["current_state"]["reason_code"] == payload["reason_code"]
+    assert worker.calls == reviewer.calls == 1
+
+
 @pytest.mark.parametrize("case", ["accepted", "legacy", "candidate_drift", "policy_drift", "bad", "write_error"])
 def test_acceptance_submission_rechecks_candidate_without_worker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str,
@@ -627,11 +663,24 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
     driver = AgentChangeDriver(workspace, source, json_output=True)
     retry = SupervisorAgentVerificationRetry(workspace, loop_runtime=loop)
     monkeypatch.setattr(driver, "_verification_retry", lambda provider: retry)
+    if case in {"legacy", "candidate_drift", "policy_drift"}:
+        blocked = driver.change(run=pending.run_dir.name)
+        assert blocked.exit_code == 2 and blocked.reason_code == "workflow.needs_human"
+        assert "candidate_sha" not in blocked.as_payload() and "review.supplement" not in blocked.safe_actions
     if case == "accepted":
         from vega.agent_explain import build_agent_explanation
         explanation = build_agent_explanation(pending.run_dir, pending.state, pending.plan)
         assert explanation.reason_code == "review.acceptance_missing"
         assert "review.supplement" in explanation.safe_actions
+        from vega.agent_change_presentation import ChangeDriverResult
+        for code, update in [
+            ("review.acceptance_rechecked", {}),
+            ("workflow.needs_human", {"safe_actions": ["run.stop"]}),
+            ("workflow.needs_human", {"reason_code": "workflow.needs_human"}),
+        ]:
+            unchanged = ChangeDriverResult.attention(pending, explanation.model_copy(update=update), code, "保留", ())
+            assert unchanged.reason_code == code and unchanged.message == "保留"
+            assert "candidate_sha" not in unchanged.as_payload()
         driver.worker_permissions = "full-access"
         with pytest.raises(ValueError, match="不接受 Worker 权限变更"):
             driver.change(run=pending.run_dir.name, acceptance_file=Path("acceptance-input/checks.json"))

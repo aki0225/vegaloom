@@ -1013,6 +1013,10 @@ def test_pending_risk_repairs_only_explicitly_approved_defects(
     if permission != "approved":
         assert result.state.phase == "needs_human"
         assert result.state.allowed_actions == ["human"]
+        from vega.agent_change_driver import AgentChangeDriver
+        blocked = AgentChangeDriver(workspace, repo, json_output=True).change(run=run.run_dir.name)
+        assert blocked.exit_code == 2 and "review.supplement" not in blocked.safe_actions
+        assert "candidate_sha" not in blocked.as_payload()
         assert reviewer.calls == 1
         return
     assert observation["review"] == "failed"
