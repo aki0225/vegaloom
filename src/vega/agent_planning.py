@@ -345,6 +345,12 @@ def build_planning_prompt(
                 "- verification_suggestions、每个 Work Item 的 verification 和 "
                 "additional_check_suggestions 只能逐字复制下方“显式验证命令”；"
                 "不要添加“运行”“检查”等前缀、Markdown 反引号或自然语言检查项。",
+                "- 拆分前先核对每项实际运行的固定检查和文件授权。中间项未列局部验证时回退到合同验证，"
+                "末项合并局部、合同和附加验证。每项必须仅修改本项 likely_files 就能独立通过，不得删减或弱化验证。",
+                "- 同一验收必须一起完成的修改合为一项（如实现与调用接入、实现与回归测试），"
+                "不要按文件机械拆分。可独立验证的变更可分开。",
+                "- 保留用户明确的算法、不变量和验收标准，范围内的技术路线自行选择。"
+                "无法确认的业务取舍若影响合同，列入 unresolved_questions，不代用户决定。",
                 "- 代码审查、覆盖范围和人工检查建议应写入 acceptance、risk_notes 或 "
                 "implementation_strategy，不能伪装成验证命令。",
                 "- Contract Compiler 会拒绝任何未在 `.vega.yaml` 登记的命令，"

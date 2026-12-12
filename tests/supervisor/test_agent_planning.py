@@ -49,6 +49,14 @@ def test_planning_prompt_requires_exact_registered_verification_commands() -> No
     assert "task_id、user_goal 和 source_revision 是任务身份字段" in prompt
     assert "proposal_revision 固定填写 1" in prompt
     assert "只能逐字复制下方“显式验证命令”" in prompt
+    assert "中间项未列局部验证时回退到合同验证" in prompt
+    assert "末项合并局部、合同和附加验证" in prompt
+    assert "仅修改本项 likely_files 就能独立通过" in prompt
+    assert "同一验收必须一起完成的修改合为一项" in prompt
+    assert "可独立验证的变更可分开" in prompt
+    assert "不得删减或弱化验证" in prompt
+    assert "保留用户明确的算法、不变量和验收标准" in prompt
+    assert "无法确认的业务取舍" in prompt
     assert "不能伪装成验证命令" in prompt
     assert "不会从自然语言中猜测或提取命令" in prompt
     assert "max_review_rounds 至少应为 N+1" in prompt
