@@ -94,6 +94,11 @@ def _files(run_dir: Path) -> dict[Path, bytes]:
     "pytest -q tests/test_new.py tests/test_existing.py",
     "python -m pytest -q tests/test_new.py::test_value tests/test_existing.py --timeout=60",
     "python3 -m pytest tests/test_new.py -k value --timeout 60",
+    "python -I -B -m pytest -q -o pythonpath=. -p no:cacheprovider tests/test_new.py",
+    "python -B -m pytest -q tests/test_new.py",
+    "python3 -I -m pytest tests/test_new.py",
+    "python3 -B -I -m pytest tests/test_new.py tests/test_existing.py",
+    "python -I -B -m pytest -q -o pythonpath=src tests/test_new.py::test_value tests/test_existing.py",
 ])
 def test_scope_completion_is_idempotent_and_preserves_first_attempt(tmp_path, command):
     workspace, runtime, approved = _scenario(tmp_path, command=command)
@@ -150,6 +155,14 @@ def test_scope_completion_does_not_consume_budget_or_reactivate_other_items(tmp_
 
 
 @pytest.mark.parametrize("command", [
+    "python -I -I -m pytest tests/test_new.py", "python3 -B -B -m pytest tests/test_new.py",
+    "python -IB -m pytest tests/test_new.py", "python -I -X dev -m pytest tests/test_new.py",
+    "python -B -c pass -m pytest tests/test_new.py", "python -I script.py -m pytest tests/test_new.py",
+    "python -B -- -m pytest tests/test_new.py", "python -I -m pytest -- tests/test_new.py",
+    "python -I -B -m pytest tests/test_new.py && echo done",
+    "pytest -p custom_plugin tests/test_new.py", "pytest tests/test_new.py -p",
+    "pytest -p tests/test_existing.py tests/test_new.py", "pytest -p no:other tests/test_new.py",
+    "pytest -p=no:cacheprovider tests/test_new.py", "pytest -pno:cacheprovider tests/test_new.py",
     "python -m pytest $TEST_FILE", "pytest tests/test_*.py",
     "pytest tests/test_new.py && echo done", "pytest --unknown tests/test_new.py",
     "pytest -k %FILTER% tests/test_new.py", "pytest 'tests/test_new.py'",
@@ -169,8 +182,11 @@ def test_scope_completion_does_not_guess_ambiguous_verification(tmp_path, comman
     pytest.param(False, "two_repairs", id="two-core-failures-two-repairs"),
 ])
 def test_adapter_completes_scope_for_each_work_item_before_dispatch(tmp_path, monkeypatch, with_prepare, worker_mode):
+    command = "python -m pytest -q tests/test_new.py"
+    if with_prepare and worker_mode == "multi":
+        command = "python -I -B -m pytest -q -o pythonpath=src tests/test_new.py::test_value tests/test_existing.py"
     workspace, runtime, approved = _scenario(
-        tmp_path, command="python -m pytest -q tests/test_new.py",
+        tmp_path, command=command,
         blocker=worker_mode if worker_mode in {"multi", "two_repairs"} else "", with_prepare=with_prepare,
     )
     if with_prepare:
@@ -242,6 +258,8 @@ def test_adapter_completes_scope_for_each_work_item_before_dispatch(tmp_path, mo
             target = "tests/test_new.py" if state.current_work_item == "WI-01" else "tests/test_second.py"
             current = next(item for item in plan.work_items if item.work_item_id == state.current_work_item)
             assert target in current.allowed_paths
+            assert "tests/test_existing.py" not in current.allowed_paths
+            assert command in current.verification
             if with_prepare:
                 assert (repo_path / ".prepared/runs.txt").read_text() == "prepared\n"
             controller = ExecutionController(execution_context)

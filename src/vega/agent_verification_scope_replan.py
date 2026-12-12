@@ -43,10 +43,13 @@ def _pytest_arguments(command: str) -> list[str]:
         args = shlex.split(command)
     except ValueError:
         return []
-    if args[:3] in (["python", "-m", "pytest"], ["python3", "-m", "pytest"]):
-        return args[3:]
-    elif args[:1] == ["pytest"]:
+    if args[:1] == ["pytest"]:
         return args[1:]
+    if args and args[0] in {"python", "python3"}:
+        for flags in ((), ("-I",), ("-B",), ("-I", "-B"), ("-B", "-I")):
+            prefix = [args[0], *flags, "-m", "pytest"]
+            if args[:len(prefix)] == prefix:
+                return args[len(prefix):]
     return []
 
 
@@ -59,6 +62,9 @@ def _pytest_files(command: str) -> set[str]:
         flag, separator, value = arg.partition("=")
         if arg in _FLAGS:
             index += 1
+            continue
+        if args[index:index + 2] == ["-p", "no:cacheprovider"]:
+            index += 2
             continue
         if flag in _VALUE_FLAGS:
             if separator and value:

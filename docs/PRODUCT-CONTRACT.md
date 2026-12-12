@@ -107,7 +107,9 @@ Execution Plan 记录 Agent 可以调整的实现安排：
 
 日常 `change` 在当前工作项首次派发前，可以补齐固定 pytest 验证明确引用、尚不存在、且合同
 逐字允许的新文件。只识别 `pytest`、`python -m pytest` 或 `python3 -m pytest` 的具体
-`.py` / `.py::node` 参数和受支持选项；变量、shell 组合、glob、未知选项和不兼容引号不作推断。
+`.py` / `.py::node` 参数和受支持选项。两个 Python 入口在 `-m pytest` 前仅允许额外使用
+独立的 `-I`、`-B`，顺序不限，各至多一次。pytest 的 `-p` 仅识别禁用缓存的两个独立参数
+`-p no:cacheprovider`。变量、shell 组合、glob、未知选项和不兼容引号不作推断。
 已有回归文件不会仅因被验证引用就加入写范围。属于其他工作项、禁止或符号链接路径、未授权风险、
 预算不足及不可信现场均不补齐。需要环境准备时，先完成原批准的准备并核对机器终态。
 该修订绑定原 safe Checkpoint 和归档计划，派发前重新计算；只增加当前项 `likely_files` 并递增
