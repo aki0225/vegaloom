@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import sys
+import textwrap
 from pathlib import Path
 from types import ModuleType
 
@@ -138,6 +139,43 @@ def test_module_size_gate_is_incremental(
     assert module._module_size_issues(base, current, {}) == expected
 
 
+def test_cross_file_function_body_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    module = _architecture_module()
+    monkeypatch.setattr(sys, "argv", ["gate", "--repo-root", str(tmp_path), "--base-ref", "HEAD"])
+    monkeypatch.setattr(module, "_git", lambda *args: "")
+    monkeypatch.setattr(module, "_ruff_complexity_findings", lambda root: {})
+    package = tmp_path / "src" / "vega"
+    (package / "experimental").mkdir(parents=True)
+    body = "    value += 1\n" * 5 + "    return value\n"
+    source = 'def first(value):\n    "说明"\n' + body
+    (package / "a.py").write_text(source + source.replace("first", "other"), encoding="utf-8")
+    (package / "experimental" / "copy.py").write_text(source, encoding="utf-8")
+    short_body = 'def small(value):\n    "说明"\n\n' + "    value += 1\n" * 5
+    (package / "small.py").write_text(short_body, encoding="utf-8")
+    target = package / "b.py"
+    target.write_text(
+        "def short(value):\n" + body + source.replace("value", "x") + short_body,
+        encoding="utf-8",
+    )
+    assert module.main() == 0
+
+    target.write_text(
+        'def outer():\n    async def nested(value):\n        "另一份说明"\n'
+        + textwrap.indent(body, "    "),
+        encoding="utf-8",
+    )
+    assert module.main() == 1
+    assert "跨文件重复函数体：src/vega/a.py:1 与 src/vega/b.py:2" in capsys.readouterr().out
+
+    target.write_text("def broken(:", encoding="utf-8")
+    assert module.main() == 2
+    assert "架构增长门禁无法完成" in capsys.readouterr().out
+
+
 def test_core_import_gate_rejects_experimental_dependency(tmp_path: Path) -> None:
     module = _architecture_module()
     package = tmp_path / "src" / "vega"
@@ -147,7 +185,7 @@ def test_core_import_gate_rejects_experimental_dependency(tmp_path: Path) -> Non
         encoding="utf-8",
     )
 
-    issues = module._core_import_issues(tmp_path)
+    issues = module._core_module_issues(tmp_path)
 
     assert issues == [
         "核心模块静态依赖实验模块：src/vega/core_runtime.py:1"
@@ -170,7 +208,7 @@ def test_core_import_gate_rejects_experimental_package_import_variants(
     package.mkdir(parents=True)
     package.joinpath("core_runtime.py").write_text(source, encoding="utf-8")
 
-    assert module._core_import_issues(tmp_path) == [
+    assert module._core_module_issues(tmp_path) == [
         "核心模块静态依赖实验模块：src/vega/core_runtime.py:1"
     ]
 
@@ -191,7 +229,7 @@ def test_core_import_gate_allows_non_experimental_namespace_prefixes(
     package.mkdir(parents=True)
     package.joinpath("core_runtime.py").write_text(source, encoding="utf-8")
 
-    assert module._core_import_issues(tmp_path) == []
+    assert module._core_module_issues(tmp_path) == []
 
 
 def test_cli_may_lazy_import_explicit_experimental_command(tmp_path: Path) -> None:
@@ -205,7 +243,7 @@ def test_cli_may_lazy_import_explicit_experimental_command(tmp_path: Path) -> No
         encoding="utf-8",
     )
 
-    assert module._core_import_issues(tmp_path) == []
+    assert module._core_module_issues(tmp_path) == []
 
 
 def test_cli_cannot_eagerly_import_experimental_module(tmp_path: Path) -> None:
@@ -217,7 +255,7 @@ def test_cli_cannot_eagerly_import_experimental_module(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    assert module._core_import_issues(tmp_path) == [
+    assert module._core_module_issues(tmp_path) == [
         "核心模块静态依赖实验模块：src/vega/cli.py:1"
     ]
 
