@@ -435,7 +435,9 @@ def test_review_runtime_uses_read_only_runner_and_writes_verdict(tmp_path) -> No
     assert state["status"] == "success"
     assert context["evidence_consistent"] is True
     assert context["evidence_issues"] == []
-    assert "隔离 reviewer" in run_dir.joinpath("review-pack.md").read_text(encoding="utf-8")
+    review_pack = run_dir.joinpath("review-pack.md").read_text(encoding="utf-8")
+    assert "独立只读审查" in review_pack
+    assert "不包含 worker 的完整聊天记录" in review_pack
 
 
 def test_review_runtime_rejects_workspace_changes_after_reflect(tmp_path) -> None:

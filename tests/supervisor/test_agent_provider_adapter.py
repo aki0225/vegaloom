@@ -1294,7 +1294,7 @@ def test_blocked_worker_claim_skips_core_and_routes_human(
     assert child_summary["worker"]["claim"]["claimed_status"] == "blocked"
     assert child_summary["core"]["status"] == "not_run"
     assert "不得派生子代理" in adapter.worker_runner.last_prompt
-    assert "以 blocked 报告规则位置和冲突" in adapter.worker_runner.last_prompt
+    assert "blocked 报告规则位置和冲突" in adapter.worker_runner.last_prompt
     assert "不得自行改成 inline" in adapter.worker_runner.last_prompt
 
 
