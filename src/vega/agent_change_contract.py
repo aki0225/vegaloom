@@ -186,6 +186,14 @@ class ExecutionWorkItem(StrictAgentModel):
         return normalized
 
 
+def work_item_verification_commands(
+    item: ExecutionWorkItem, required: list[str], additional: list[str], *, is_final: bool,
+) -> list[str]:
+    """末项合并全部检查，中间项仅在没有局部验证时回退到合同命令。"""
+    commands = [*item.verification, *required, *additional] if is_final else item.verification or required
+    return list(dict.fromkeys(commands))
+
+
 class ExecutionPlan(StrictAgentModel):
     """Agent 可以在 Approved Contract 内自主修订的施工计划。"""
 

@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from vega.agent_approval_policy import evaluate_bounded_approval
+from vega.agent_change_run import project_agent_plan
 from vega.agent_change_contract import (
     ChangeAuthorityEnvelope,
     ChangeSideEffectPolicy,
@@ -27,6 +29,7 @@ from vega.agent_planning_runtime import PlanningProposalRunner
 from vega.agent_runtime_support import load_agent_bundle
 from vega.agent_runtime import SupervisorAgentRuntime
 from vega.agent_task_card import load_task_card
+from vega.approval_policy_config import BoundedApprovalConfig
 from vega.cli_entrypoint import app
 from vega.project_config import load_project_config
 from vega.runner import RunnerResult
@@ -157,6 +160,41 @@ def test_contract_compiler_rejects_untrusted_proposal_fields(
             proposal,
             config,
         )
+
+
+def test_verification_budget_matches_final_work_item_projection(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo")
+    proposal = _proposal(repo, task_id="task-1", goal="修复示例函数")
+    config = load_project_config(repo, tracked_only=True, tracked_revision=proposal.source_revision)
+    required = proposal.contract_proposal.verification_suggestions[0]
+    local, extra = "python -m compileall -q src", "git diff --check"
+    config.verification.commands = [required, local, extra]
+    config.verification.max_commands = 3
+    config.approval.bounded = BoundedApprovalConfig(
+        enabled=True, policy_id="low-risk", allowed_paths=["src/**", "tests/**"],
+        max_changed_files=3, max_work_items=3, max_repair_rounds=3, max_auto_replans=1,
+    )
+    first = proposal.execution_plan.work_items[0]
+    first.verification = [local]
+    proposal.execution_plan.work_items.extend([
+        first.model_copy(update={"work_item_id": "WI-02", "verification": []}),
+        first.model_copy(update={"work_item_id": "WI-03"}),
+    ])
+    proposal.execution_plan.additional_check_suggestions = [required, extra, local]
+    compiled = compile_planning_proposal(repo, proposal, config)
+    plan = project_agent_plan(compiled.contract, compiled.execution_plan)
+    assert [item.verification for item in plan.work_items] == [[local], [required], [local, required, extra]]
+
+    def eligibility():
+        return evaluate_bounded_approval(
+            repo, compiled.contract, compiled.execution_plan, config, policy_revision=proposal.source_revision,
+        )
+
+    assert eligibility().eligible
+    config.verification.max_commands = 2
+    with pytest.raises(ValueError, match="WI-03 将执行 3 条命令"):
+        compile_planning_proposal(repo, proposal, config)
+    assert eligibility().reasons == ("WI-03 的验证命令超过项目 max_commands",)
 
 
 def test_contract_compiler_derives_registered_risk_ids_from_candidate_files(

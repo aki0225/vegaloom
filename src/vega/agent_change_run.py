@@ -13,6 +13,7 @@ from .agent_change_contract import (
     ExecutionPlan,
     ExecutionWorkItem,
     validate_execution_plan_against_contract,
+    work_item_verification_commands,
 )
 from .agent_contract import (
     AgentPlan,
@@ -331,16 +332,9 @@ def _project_work_item(
     *,
     status: str,
 ) -> AgentWorkItem:
-    is_final_work_item = item.work_item_id == execution_plan.work_items[-1].work_item_id
-    verification_sources = [*item.verification]
-    if is_final_work_item:
-        verification_sources.extend(contract.required_verification)
-        verification_sources.extend(execution_plan.additional_checks)
-    elif not verification_sources:
-        # 中间项没有局部验证时保守回退到合同命令，避免无验证推进。
-        verification_sources.extend(contract.required_verification)
-    verification = list(
-        dict.fromkeys(verification_sources)
+    verification = work_item_verification_commands(
+        item, contract.required_verification, execution_plan.additional_checks,
+        is_final=item.work_item_id == execution_plan.work_items[-1].work_item_id,
     )
     external_side_effects = (
         "known"
