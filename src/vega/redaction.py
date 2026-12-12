@@ -109,9 +109,14 @@ _QUOTED_KEY_VALUE_PATTERN = re.compile(
     r"(?P<value>.*?)"
     r"(?P=quote)"
 )
+_ENV_REFERENCE_PATTERN = re.compile(
+    r"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|"
+    r"%[A-Za-z_][A-Za-z0-9_]*%)"
+)
 _UNQUOTED_KEY_VALUE_PATTERN = re.compile(
     rf"(?i)(?P<prefix>[\"']?(?:{_SENSITIVE_FIELD_PATTERN})[\"']?\s*[:=]\s*)"
-    r"(?P<value>(?![\s\"'])[^\r\n,}&#]+)"
+    rf"(?P<value>{_ENV_REFERENCE_PATTERN.pattern}(?=\s)|"
+    r"(?![\s\"'])(?:\$\{[^{}\r\n]*\}|[^\r\n,}&#])+)"
 )
 _AUTHORIZATION_HEADER_PATTERN = re.compile(
     r"(?im)(?P<prefix>\bauthorization\s*:\s*)"
@@ -123,7 +128,7 @@ _NETRC_PASSWORD_PATTERN = re.compile(
 )
 _BEARER_PATTERN = re.compile(r"(?i)\b(Bearer)\s+([A-Za-z0-9._~+/=-]{8,})")
 _URL_QUERY_PATTERN = re.compile(
-    rf"(?i)([?&](?:{_SENSITIVE_FIELD_PATTERN}|key)=)([^&#\s]+)"
+    rf"(?i)([?&](?:{_SENSITIVE_FIELD_PATTERN}|key)=)(?:,(?!\s)|[^,&#\r\n])+"
 )
 _HTTP_USERINFO_PATTERN = re.compile(
     r"(?i)(?P<prefix>\bhttps?://[^:/@\s]+:)(?P<password>[^@\s/?#]+)(?=@)"
@@ -137,10 +142,6 @@ _DATABASE_CREDENTIAL_PATTERN = re.compile(
     r"redis|rediss|amqp|amqps)://[^:/@\s]+:)"
     r"(?P<password>[^@\s/]+)"
     r"(?=@)"
-)
-_ENV_REFERENCE_PATTERN = re.compile(
-    r"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|"
-    r"%[A-Za-z_][A-Za-z0-9_]*%)"
 )
 _PEM_PRIVATE_KEY_PATTERN = re.compile(
     r"-----BEGIN (?P<label>[A-Z0-9 ]*PRIVATE KEY)-----"
@@ -403,7 +404,7 @@ def _looks_like_source_binding(prefix: str, value: str) -> bool:
         target = statement.targets[0] if len(statement.targets) == 1 else None
         return (
             isinstance(target, ast.Name)
-            and _is_safe_source_value(statement.value)
+            and _is_safe_source_value(statement.value, prefix, value)
             and (
                 not target.id.isupper()
                 or not isinstance(statement.value, ast.Name)
@@ -414,11 +415,18 @@ def _looks_like_source_binding(prefix: str, value: str) -> bool:
             return False
         if statement.value is None:
             return _looks_like_type_annotation(statement.annotation)
-        return _is_safe_source_value(statement.value)
+        return _is_safe_source_value(statement.value, prefix, value)
     return False
 
 
-def _is_safe_source_value(value: ast.expr) -> bool:
+def _is_safe_source_value(value: ast.expr, prefix: str, text: str) -> bool:
+    # 紧凑配置值也可能恰好能解析成 Python 名称、算式或数字。
+    if re.search(r"\S=$", prefix):
+        return (
+            text.strip() in {"None", "True", "False", "0"}
+            or isinstance(value, ast.Call)
+            or (isinstance(value, ast.Subscript) and text.startswith("os.environ["))
+        )
     return not (
         isinstance(value, ast.Constant)
         and isinstance(value.value, (str, bytes))

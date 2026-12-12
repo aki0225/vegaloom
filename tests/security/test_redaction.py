@@ -104,9 +104,45 @@ def test_redact_text_removes_netrc_http_docker_and_package_manager_credentials()
     assert "//registry.npmjs.org/:_authToken=[REDACTED]" in redacted
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("api_key", "nonprivatefixture7781"),
+        ("PassWord", "example-demo-part"),
+        ("TOKEN", "18273645"),
+        ("token", "${MY_TOKEN}-fixture"),
+    ],
+)
+def test_compact_sensitive_fields_are_redacted(key: str, value: str) -> None:
+    prefix = "说明 token=${MY_TOKEN} "
+    expected = f"{prefix}{key}=[REDACTED], end"
+    assert redact_text(f"{prefix}{key}={value}, end") == expected
+    assert redact_text(expected) == expected
+
+
+@pytest.mark.parametrize("value", ["${EXAMPLE}-sample", "fixture,part", "[REDACTED]-part"])
+def test_query_redaction_preserves_following_prose(value: str) -> None:
+    text = f"?token={value}, done password=example-demo-part"
+    redacted = redact_text(text)
+    assert redact_text(redacted) == redacted
+    assert redacted == "?token=[REDACTED], done password=[REDACTED]"
+
+
+def test_compound_query_without_prose_delimiter_is_fully_masked() -> None:
+    text = "?token=fixture,part done"
+    assert redact_text(text) == "?token=[REDACTED]"
+
+
 def test_redact_text_preserves_source_expressions_with_credential_like_names() -> None:
     text = "\n".join(
         [
+            "token=${MY_TOKEN}",
+            "api_key=$MY_KEY",
+            "password=%MY_PASSWORD%",
+            'token=os.environ["MY_TOKEN"]',
+            "password=compute_password(user)",
+            "password=False",
+            "token=0",
             "password: str",
             "password = candidate",
             "password = None",
