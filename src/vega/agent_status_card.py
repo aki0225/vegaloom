@@ -113,12 +113,6 @@ def _build_status_card(
             checkpoint_status=checkpoint.status if checkpoint else None,
         )
     )
-    supervisor_evidence = build_supervisor_evidence(
-        run_dir,
-        state,
-        observation,
-        plan,
-    )
     expected_workspace_fingerprint = (
         state.workspace_fingerprint
         if state.handoff_status != "none"
@@ -138,13 +132,7 @@ def _build_status_card(
         )
     )
     evidence_issue = checkpoint_issue or observation_issue
-    evidence_health = _evidence_health(
-        supervisor_evidence,
-        observation,
-        workspace_current=workspace_current,
-        evidence_issue=evidence_issue,
-    )
-    commit_recommended = bool(
+    eligible = bool(
         state.phase == "completed"
         and state.terminal_status == "ready_to_commit"
         and checkpoint is not None
@@ -156,8 +144,24 @@ def _build_status_card(
         and observation.review == "passed"
         and observation.external_side_effects == "none"
         and workspace_current is not False
-        and evidence_health == "passed"
+        and evidence_issue is None
     )
+    supervisor_evidence = build_supervisor_evidence(
+        run_dir, state, observation, plan,
+        live_head=(
+            live_workspace.head_sha
+            if eligible and workspace_checked and live_workspace is not None
+            and state.run_kind == "change" and state.execution_protocol == 2
+            else None
+        ),
+    )
+    evidence_health = _evidence_health(
+        supervisor_evidence,
+        observation,
+        workspace_current=workspace_current,
+        evidence_issue=evidence_issue,
+    )
+    commit_recommended = eligible and evidence_health == "passed"
     terminal_evidence_invalid = (
         state.phase == "completed"
         and state.terminal_status == "ready_to_commit"

@@ -163,6 +163,13 @@ def prepare_change_decision(
     )
 
 
+def worker_attempts_used(trace: list[dict[str, object]], work_item_id: str) -> int:
+    return sum(
+        item.get("event") == "worker_dispatch_committed" and item.get("work_item") == work_item_id
+        for item in trace
+    )
+
+
 def change_budget_snapshot(
     run_dir: Path,
     state: AgentState,
@@ -173,11 +180,7 @@ def change_budget_snapshot(
     if state.current_work_item is None:
         raise ValueError("ChangeRun 缺少当前 Work Item，无法计算预算")
     trace = read_agent_trace(run_dir / "trace.jsonl")
-    attempts = sum(
-        item.get("event") == "worker_dispatch_committed"
-        and item.get("work_item") == state.current_work_item
-        for item in trace
-    )
+    attempts = worker_attempts_used(trace, state.current_work_item)
     auto_replans = sum(
         item.get("event") == "change_execution_plan_auto_applied"
         for item in trace

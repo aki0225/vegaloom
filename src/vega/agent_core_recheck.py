@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .agent_contract import AgentObservation, AgentState
+    from .agent_contract import AgentObservation, AgentPlan, AgentState
     from .agent_verification_retry_evidence import PreparedVerificationRetry
     from .models import LoopAutomationState
 
@@ -116,6 +116,49 @@ def prepare_core_recheck(workspace: Path, run: str) -> PreparedVerificationRetry
         retry_reason="core_evidence_recheck", candidate_sha=candidate.candidate_sha,
         candidate_ref=candidate_refs[0],
     )
+
+
+def completed_change_core_current(
+    run_dir: Path, state: AgentState, plan: AgentPlan, observation: AgentObservation,
+    child_dir: Path, recorded: dict[str, object], retry_reason: object,
+) -> bool:
+    """只读复核实时提交建议，不采用新的 Core 结论或补做审查。"""
+    from .agent_change_control import (
+        requires_final_integration_review, retry_integration_attempts, worker_attempts_used,
+    )
+    from .agent_change_run import load_change_run_context
+    from .agent_persistence import read_agent_trace
+    from .agent_repository_binding import load_run_metadata
+
+    try:
+        context = load_change_run_context(run_dir, state, plan, load_run_metadata(run_dir))
+        accepted = state.accepted_checkpoint_sha
+        if (context is None or not accepted or not state.current_work_item
+                or child_dir.name != observation.child_run
+                or not observation.all_work_items_completed or observation.core_evidence != "passed"
+                or recorded.get("finish_status") != "ready_to_commit"):
+            return False
+        child, current = _fresh_core_finish(
+            run_dir.parent.parent, context.worktree.worktree_path, child_dir,
+        )
+        if child.initial_head_sha != accepted or current.get("finish_status") != "ready_to_commit":
+            return False
+        _require_same_core_artifacts(recorded, current)
+        # 只需预算中的 Worker 次数，不沿历史 Trace 重新读取所有 Observation。
+        attempts = worker_attempts_used(read_agent_trace(run_dir / "trace.jsonl"), state.current_work_item)
+        if not attempts:
+            return False
+        if retry_reason in ("verification_failure", "reviewer_timeout"):
+            # 恢复时使用追加本轮验证前的 iteration。补验与只读重算沿用原 Worker 计数。
+            attempts = retry_integration_attempts(
+                retry_reason, child.current_iteration - 1, run_dir, state, plan,
+            )
+        if (requires_final_integration_review(context, attempt_number=attempts)
+                or any(ref.startswith("integration-reviews/") for ref in observation.evidence_refs)):
+            require_existing_integration_review(run_dir, observation, accepted)
+        return True
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError):
+        return False
 
 
 def _require_recheck_state(state: AgentState) -> None:
@@ -239,13 +282,16 @@ def require_existing_integration_review(
 ) -> str:
     import hashlib
 
+    from .agent_status_artifacts import read_bounded_run_artifact
+
     refs = [ref for ref in observation.evidence_refs if ref.startswith("integration-reviews/")]
     if len(refs) != 1:
         raise ValueError("最终集成审查尚未形成受信证据，不能仅靠核心重算通过")
-    payload = _read_ref(run_dir, refs[0])
-    if (payload.get("status") != "approve" or payload.get("candidate_sha") != candidate_sha
-            or hashlib.sha256((run_dir / refs[0]).read_bytes()).hexdigest()
-            != observation.evidence_sha256.get(refs[0])):
+    content = read_bounded_run_artifact(run_dir, refs[0], directory="integration-reviews")
+    payload = json.loads(content.decode("utf-8"))
+    if (not isinstance(payload, dict) or payload.get("run_id") != run_dir.name
+            or payload.get("status") != "approve" or payload.get("candidate_sha") != candidate_sha
+            or hashlib.sha256(content).hexdigest() != observation.evidence_sha256.get(refs[0])):
         raise ValueError("最终集成审查与当前 Candidate 不一致")
     return refs[0]
 

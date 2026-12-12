@@ -21,6 +21,7 @@ from vega.agent_change_contract import (
 from vega.agent_change_fix_packet import load_current_fix_packet
 from vega.agent_provider_adapter import SupervisorAgentProviderAdapter
 from vega.execution_control import ExecutionController, RunnerExecutionContext
+from vega.loop_runtime import LoopAutomationRuntime
 from vega.models import LoopAutomationState, LoopIterationState
 from vega.agent_runtime import SupervisorAgentRuntime
 from vega.agent_task_card import load_task_card
@@ -630,13 +631,11 @@ def test_change_run_completes_final_work_item(tmp_path: Path, monkeypatch: pytes
     )
     approved = runtime.approve(started.run_dir.name, actor="user")
     reviewer = _ReviewerRunner()
-    loop_runtime = _ChangeLoopRuntime(workspace, reviewer)
     worker = _WorkerRunner(["src/one.py"])
     adapter = SupervisorAgentProviderAdapter(
         workspace,
         worker_runner=worker,
-        loop_runtime=loop_runtime,
-        finish_runtime=_ChangeFinishRuntime(loop_runtime),
+        loop_runtime=LoopAutomationRuntime(workspace, reviewer_runner=reviewer),
     )
 
     result = adapter.run(approved.run_dir.name, timeout_seconds=60)
@@ -695,7 +694,7 @@ def test_change_run_completes_final_work_item(tmp_path: Path, monkeypatch: pytes
 
 
 def test_multi_item_change_run_adds_one_final_integration_review(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = _repo(tmp_path / "repo")
     workspace = tmp_path / "workspace"
@@ -708,12 +707,11 @@ def test_multi_item_change_run_adds_one_final_integration_review(
     )
     approved = runtime.approve(started.run_dir.name, actor="user")
     reviewer = _ReviewerRunner()
-    loop_runtime = _ChangeLoopRuntime(workspace, reviewer)
+    worker = _WorkerRunner(["src/one.py", "src/two.py"])
     adapter = SupervisorAgentProviderAdapter(
         workspace,
-        worker_runner=_WorkerRunner(["src/one.py", "src/two.py"]),
-        loop_runtime=loop_runtime,
-        finish_runtime=_ChangeFinishRuntime(loop_runtime),
+        worker_runner=worker,
+        loop_runtime=LoopAutomationRuntime(workspace, reviewer_runner=reviewer),
     )
 
     result = adapter.run(approved.run_dir.name, timeout_seconds=60)
@@ -744,6 +742,40 @@ def test_multi_item_change_run_adds_one_final_integration_review(
     report_text = (result.run_dir / "agent-final-report.md").read_text(encoding="utf-8")
     assert "功能变化与影响（模型意见）" in report_text
     assert "Candidate 已核验位置：`src/one.py:1`" in report_text
+
+    monkeypatch.chdir(workspace)
+    cli = CliRunner()
+    args = ["--run", result.run_dir.name, "--json"]
+    status = json.loads(cli.invoke(app, ["status", *args]).stdout)
+    assert status["commit_recommended"] is True
+    child = workspace / "runs" / status["last_child_run"]
+    iteration = child / "iterations" / "01"
+    before = {p: p.stat().st_mtime_ns for p in (workspace / "runs").rglob("*") if p.is_file()}
+    damaged = [
+        iteration / "review-context.json", iteration / "review-verdict.json",
+        iteration / "verification-result.json", iteration / "risk-gate-result.json",
+        child / "trace.jsonl", integration_paths[0],
+    ]
+    for path in damaged:
+        original = path.read_bytes()
+        path.write_bytes(b"")
+        status = json.loads(cli.invoke(app, ["status", *args]).stdout)
+        assert status["commit_recommended"] is False, path.name
+        assert status["agent_phase"] == "needs_human"
+        assert status["recorded_agent_phase"] == "completed"
+        assert status["evidence_health"] == "stale"
+        if path in (damaged[0], integration_paths[0]):
+            explanation = json.loads(cli.invoke(app, ["explain", *args]).stdout)["explanation"]
+            assert explanation["phase"] == "needs_human"
+            changed = cli.invoke(app, ["change", *args])
+            assert changed.exit_code == 2
+            assert json.loads(changed.stdout)["phase"] == "needs_human"
+        assert path.read_bytes() == b""
+        path.write_bytes(original)
+        before[path] = path.stat().st_mtime_ns
+    assert run_status_payload(workspace, result.run_dir.name)["commit_recommended"] is True
+    assert worker.calls == 2 and reviewer.calls == 3
+    assert before == {p: p.stat().st_mtime_ns for p in (workspace / "runs").rglob("*") if p.is_file()}
 
 
 @pytest.mark.parametrize("allowed_action", ["next", "repair"])
