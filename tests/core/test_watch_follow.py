@@ -279,3 +279,88 @@ def test_watch_follow_between_polls(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     else:
         seen = [line.split("child=")[-1] for line in result.output.splitlines() if "开始执行命令" in line]
         assert seen == ([first, middle, middle, last] if case in {"between", "ahead"} else [first, last])
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize("scenario", ["transition", "awaiting_approval", "ready"])
+def test_watch_follow_confirms_agent_pause(tmp_path, monkeypatch, scenario, json_output):
+    from types import SimpleNamespace
+
+    monkeypatch.chdir(tmp_path)
+    run = "20261104-120000-parent"
+    run_dir = tmp_path / "runs" / run
+    run_dir.mkdir(parents=True)
+    trace = run_dir / "trace.jsonl"
+    trace.write_text('{"event":"change_run_started"}\n', encoding="utf-8")
+    now = 0.0
+    observed = []
+
+    def status(*_args):
+        if scenario != "transition":
+            state = ("paused", scenario)
+        elif now < 0.2:
+            state = ("created", "planning")
+        elif now < 0.78:
+            state = ("paused", "awaiting_approval")
+        elif now < 1.61:
+            state = ("paused", "ready")
+        elif now < 2:
+            state = ("running", "acting")
+            if observed[-1] != state:
+                with trace.open("a", encoding="utf-8") as stream:
+                    stream.write('{"event":"change_contract_approved"}\n')
+        else:
+            state = ("success", "completed")
+        observed.append(state)
+        return {"kind": "agent", "status": state[0], "current_step": state[1]}
+
+    def advance(delay):
+        nonlocal now
+        assert 0 < delay <= 0.5 and now < 2.5
+        now += delay
+
+    monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    monkeypatch.setattr(cli, "run_status_payload", status)
+    interval = "0.2" if scenario == "transition" else "30"
+    args = ["watch", "--run", run, "--follow", "--interval", interval]
+    result = CliRunner().invoke(cli.app, args + (["--json"] if json_output else []))
+    assert result.exit_code == 0, result.exception
+    if scenario == "transition":
+        assert list(dict.fromkeys(observed)) == [
+            ("created", "planning"), ("paused", "awaiting_approval"),
+            ("paused", "ready"), ("running", "acting"), ("success", "completed"),
+        ]
+    else:
+        assert 1.9 <= now <= 2.1
+    lines = result.output.splitlines()
+    if json_output:
+        snapshots = [json.loads(line) for line in lines]
+        assert [(s["status"], s["current_step"]) for s in snapshots] == observed
+    else:
+        assert result.output.count("agent / 已启动") == 1
+        assert result.output.count("agent / 更新执行计划") == int(scenario == "transition")
+        assert lines[-1] == f"run={run} status={observed[-1][0]} step={observed[-1][1]}"
+
+
+@pytest.mark.parametrize(("kind", "status", "step", "follow"), [
+    ("agent", "paused", "ready", False),
+    ("loop", "paused", "ready", True),
+    ("agent", "paused", "paused", True),
+    ("agent", "needs_human", "ready", True),
+    ("agent", "failed", "awaiting_approval", True),
+    ("agent", "stopped", "stopped", True),
+    ("agent", "success", "completed", True),
+])
+def test_watch_returns_immediately(tmp_path, monkeypatch, kind, status, step, follow):
+    monkeypatch.chdir(tmp_path)
+    run = "20261104-120000-parent"
+    run_dir = tmp_path / "runs" / run
+    run_dir.mkdir(parents=True)
+    (run_dir / "trace.jsonl").touch()
+    monkeypatch.setattr(cli, "run_status_payload", lambda *_: {
+        "kind": kind, "status": status, "current_step": step,
+    })
+    monkeypatch.setattr(cli.time, "sleep", lambda _: pytest.fail("不应等待确认"))
+    result = CliRunner().invoke(cli.app, ["watch", "--run", run] + (["--follow"] if follow else []))
+    assert result.exit_code == 0, result.exception
+    assert f"status={status} step={step}" in result.output
