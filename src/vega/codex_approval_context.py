@@ -14,6 +14,7 @@ from .execution_paths import ExecutionPathGuard
 from .provider_session import (
     PendingInteraction, load_provider_sessions, mutate_provider_sessions, summarize_provider_interaction,
 )
+from .run_lock import RunMutationBusyError
 
 _COMMAND = "item/commandExecution/requestApproval"
 _FILE = "item/fileChange/requestApproval"
@@ -209,8 +210,11 @@ class AppServerApprovals:
                    for item in load_provider_sessions(self.run_dir).interactions):
             return sent
 
+        mutation_started = False
+
         def mutation(state) -> None:
-            nonlocal sent
+            nonlocal sent, mutation_started
+            mutation_started = True
             by_id = {item.interaction_id: item for item in state.interactions}
             for rpc_id, expected in list(self.pending.items()):
                 current = by_id.get(expected.interaction_id)
@@ -232,7 +236,13 @@ class AppServerApprovals:
                 self._remove_context(expected)
                 sent = True
 
-        mutate_provider_sessions(self.run_dir, "agent.session", mutation)
+        try:
+            mutate_provider_sessions(self.run_dir, "agent.session", mutation)
+        except RunMutationBusyError:
+            # 仅在进入回调前交还事件循环；发送结果不明时不能重放授权。
+            if mutation_started:
+                raise
+            return False
         return sent
 
     def _require_response_binding(self, handle, current: PendingInteraction, expected: PendingInteraction) -> None:
