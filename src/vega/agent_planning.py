@@ -330,8 +330,10 @@ def build_planning_prompt(
                 "",
                 "## 边界",
                 "",
-                "- 只调查当前固定 revision 的代码、测试、配置和调用关系。",
-                "- 不修改文件、Git index、分支或提交，不执行部署、外部写入或数据库写操作。",
+                "- 本轮只读调查固定 revision 的代码、测试、配置和调用关系。"
+                "不修改文件、Git index、分支或提交，不执行部署、外部写入或数据库写操作。",
+                "- 合同只采用用户或仓库对批准后实施的实际约束，不得把本轮限制写入合同。"
+                "contract_proposal.non_goals 只列明确排除的实施范围，保留实际只读要求。",
                 "- task_id、user_goal 和 source_revision 是任务身份字段，必须逐字复制"
                 "本指令给出的值；目标摘要只能写入 contract_proposal.goal。",
                 "- proposal_revision 固定填写 1；重试次数不是 Proposal revision，"
@@ -349,8 +351,7 @@ def build_planning_prompt(
                 "末项合并局部、合同和附加验证。每项必须仅修改本项 likely_files 就能独立通过，不得删减或弱化验证。",
                 "- 同一验收必须一起完成的修改合为一项（如实现与调用接入、实现与回归测试），"
                 "不要按文件机械拆分。可独立验证的变更可分开。",
-                "- 保留用户明确的算法、不变量和验收标准，范围内的技术路线自行选择。"
-                "无法确认的业务取舍若影响合同，列入 unresolved_questions，不代用户决定。",
+                "- 保留用户明确的算法、不变量和验收标准，范围内的技术路线自行选择。",
                 "- 代码审查、覆盖范围和人工检查建议应写入 acceptance、risk_notes 或 "
                 "implementation_strategy，不能伪装成验证命令。",
                 "- Contract Compiler 会拒绝任何未在 `.vega.yaml` 登记的命令，"
@@ -361,12 +362,11 @@ def build_planning_prompt(
                 "- Reviewer 打回后还需要再次审查；若允许 N 次 Reviewer 驱动的 Repair，"
                 "max_review_rounds 至少应为 N+1，不能把 repair=1、review=1 写成"
                 "看似可修复但实际无法复审的预算。",
-                "- unresolved_questions 只填写会阻止合同成立、确实需要人工选择的问题。"
-                "运行时环境待验证、仓库外状态未知、兼容性风险或可采用 fail-closed 默认值的"
-                "内容，应写入 observed_facts、hypotheses、risk_notes、acceptance 或 "
-                "non_goals，不能仅因尚未验证就阻止批准。",
-                "- 不能确认的事实不要编造；若它不影响合同边界，保留为假设或风险，而不是"
-                "机械填入 unresolved_questions。",
+                "- 返回提案前核对目标、非目标、验收与工作项是否自洽。"
+                "unresolved_questions 只填写会阻止合同成立、需人工裁决的问题，包括无法消解的冲突和"
+                "无法确认的业务取舍，不代用户决定。",
+                "- 不编造事实。环境待验证、仓库外状态未知、兼容性风险或可采用 fail-closed 默认值的情况，"
+                "记入 hypotheses 或 risk_notes，不能仅因尚未验证就阻止批准。",
                 "",
                 project_context.rstrip(),
                 "",

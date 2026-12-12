@@ -46,6 +46,10 @@ def test_planning_prompt_requires_exact_registered_verification_commands() -> No
         ),
     )
 
+    assert "本轮只读调查" in prompt and "批准后实施的实际约束，不得把本轮限制写入合同" in prompt
+    assert "contract_proposal.non_goals 只列明确排除的实施范围" in prompt
+    assert "保留实际只读要求" in prompt and "目标、非目标、验收与工作项" in prompt
+    assert "无法消解的冲突" in prompt
     assert "task_id、user_goal 和 source_revision 是任务身份字段" in prompt
     assert "proposal_revision 固定填写 1" in prompt
     assert "只能逐字复制下方“显式验证命令”" in prompt
@@ -189,6 +193,7 @@ def test_planning_runner_publishes_proposal_without_starting_worker(
         goal="修复示例函数",
     )
     proposal = _proposal_for_run(started.run_dir)
+    proposal.contract_proposal.non_goals = ["无关模块只读，不修改其代码"]
 
     result = PlanningProposalRunner(
         workspace,
@@ -198,7 +203,8 @@ def test_planning_runner_publishes_proposal_without_starting_worker(
     assert result.state.phase == "planning"
     assert result.state.active_child_run is None
     assert result.state.active_candidate_sha is None
-    assert (result.run_dir / "planning-proposal.json").is_file()
+    saved = PlanningProposal.model_validate_json((result.run_dir / "planning-proposal.json").read_bytes())
+    assert saved.contract_proposal.non_goals == proposal.contract_proposal.non_goals
     assert (result.run_dir / "planning-proposal.md").is_file()
     assert not (result.run_dir / "change-contract.json").exists()
     status = SupervisorAgentRuntime(workspace).status(result.run_dir.name)
