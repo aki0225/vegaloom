@@ -244,6 +244,7 @@ class SupervisorAgentProviderAdapter:
             config,
             provider=self.provider,
             persistent_session=self.persistent_sessions,
+            acceptance_count=len(change_context.contract.acceptance) if change_context else 0,
         )
         worker_name = runner_name(
             self.provider,

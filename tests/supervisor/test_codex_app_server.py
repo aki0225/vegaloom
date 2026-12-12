@@ -99,6 +99,7 @@ def test_app_server_reuses_thread_and_injects_pending_anchor(
         "--listen", "stdio://", "--disable", "multi_agent", "--disable", "multi_agent_v2",
     ]
     first_state = load_provider_sessions(run_dir)
+    assert "VEGA_CHECK_V1" not in json.loads((repo / ".fake-app-server-state.json").read_text(encoding="utf-8"))["prompts"][0]
     assert first_state.handles["worker"].thread_id == "thread-1"
     assert first_state.handles["worker"].compaction_pending is True
     assert first_state.handles["worker"].total_tokens == 42
@@ -151,6 +152,32 @@ def test_app_server_reuses_thread_and_injects_pending_anchor(
         options=CodexExecOptions(profile="vega-test"),
     )
     assert profile_runner._global_args() == ["--profile", "vega-test"]
+
+
+def test_worker_transfers_only_selected_assertions(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write_fake_app_server(repo)
+    (repo / "module.py").write_text("def read(x): return 0")
+    (repo / ".gitignore").write_text(".fake-app-server-state.json\n")
+    for args in (["init"], ["add", "."], ["-c", "user.name=Test", "-c",
+                 "user.email=test@example.invalid", "commit", "-m", "准备"]):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    run_dir = tmp_path / "runs" / "worker"
+    run_dir.mkdir(parents=True)
+    context = _execution_context(run_dir, "checks", [])
+    runner = _runner(run_dir)
+    runner.acceptance_count = 1
+    result = runner.run(
+        "CHECK_ASSERTIONS", repo, sandbox="workspace-write",
+        timeout_seconds=30, execution_context=context,
+    )
+    assert result.status == "success"
+    assert "VEGA_CHECK_V1" in json.loads((repo / ".fake-app-server-state.json").read_text(encoding="utf-8"))["prompts"][0]
+    assert result.worker_checks is not None
+    assert result.worker_checks.cases == ("1:boundary:Eq:int",)
+    assert result.worker_checks.operation_id == context.execution_id
+    assert "PRIVATE_LITERAL" not in repr(result)
 
 
 def test_app_server_wraps_windows_batch_launcher(
@@ -785,6 +812,18 @@ def complete():
         "item": {"type": "commandExecution"}}})
     send({"method": "item/completed", "params": {
         "item": {"type": "commandExecution"}}})
+    if "CHECK_ASSERTIONS" in prompt:
+        Path("module.py").write_text("def read(x): return 1")
+        item = {"type": "commandExecution", "source": "agent", "status": "inProgress", "id": "check-1", "cwd": str(Path.cwd()),
+                "command": """python3 -B - <<'PY'
+from module import read
+assert read("PRIVATE_LITERAL") == 1, "1:boundary"
+print("VEGA_CHECK_V1", __debug__)
+PY"""}
+        params = {"threadId": thread_id, "turnId": turn_id, "item": item}
+        send({"method": "item/started", "params": params})
+        item.update(status="completed", exitCode=0, aggregatedOutput="VEGA_CHECK_V1 True\n")
+        send({"method": "item/completed", "params": params})
     send({"method": "thread/tokenUsage/updated", "params": {
         "tokenUsage": {
             "total": {"totalTokens": 42, "cachedInputTokens": 21},
@@ -792,9 +831,9 @@ def complete():
         }}})
     send({"method": "thread/compacted", "params": {"threadId": thread_id}})
     send({"method": "item/completed", "params": {
-        "item": {"type": "agentMessage", "text": message}}})
+        "threadId": thread_id, "turnId": turn_id, "item": {"type": "agentMessage", "text": message}}})
     send({"method": "turn/completed", "params": {
-        "turn": {"id": turn_id, "status": "completed"}}})
+        "threadId": thread_id, "turn": {"id": turn_id, "status": "completed"}}})
 
 def fail():
     send({"method": "error", "params": {

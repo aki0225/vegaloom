@@ -818,6 +818,76 @@ def test_adapter_automatically_advances_ready_change_items(
     assert calls == ["change-run", "change-run"]
 
 
+@pytest.mark.parametrize("case", ["valid", "drift", "wrong_operation", "unknown_condition"])
+def test_first_review_only_receives_current_worker_checks(tmp_path: Path, case: str) -> None:
+    import hashlib
+
+    from vega.finish_runtime import FinishRuntime
+    from vega.worker_checks import CheckCollector
+
+    repo = _repo(tmp_path / "repo")
+    material = "显式材料仍可独立复核"
+    (repo / "src/check.md").write_text(material, encoding="utf-8")
+    _git(repo, "add", "src/check.md")
+    _git(repo, "commit", "-m", "准备项目验收说明")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    runtime = SupervisorAgentRuntime(workspace)
+    plan = _execution_plan()
+    plan.work_items[0].likely_files.append("src/check.md")
+    started = runtime.start_change(repo, contract=_contract(), execution_plan=plan)
+    approved = runtime.approve(started.run_dir.name, actor="user")
+
+    class Worker(_WorkerRunner):
+        def run(self, prompt, repo_path, **kwargs):
+            result = super().run(prompt, repo_path, **kwargs)
+            payload = json.loads(result.output)
+            payload["acceptance_refs"] = [
+                {"path": "src/check.md", "sha256": hashlib.sha256(material.encode()).hexdigest()},
+            ]
+            result.output = json.dumps(payload)
+            operation = kwargs["execution_context"].execution_id
+            collector = CheckCollector(
+                repo_path, "thread", "turn", "a" * 32 if case == "wrong_operation" else operation,
+            )
+            (repo_path / "src/one.py").write_text("value = 1\ndef read(): return value\n")
+            label = "2:normal" if case == "unknown_condition" else "1:normal"
+            command = (
+                "python -I -B - <<'PY'\nimport sys\nsys.path.insert(0, 'src')\n"
+                f'from one import read\nassert read() == 1, "{label}"\n'
+                'print("VEGA_CHECK_V1", __debug__)\nPY'
+            )
+            item = {
+                "type": "commandExecution", "source": "agent", "status": "inProgress",
+                "id": "tool", "cwd": str(repo_path), "command": command,
+            }
+            params = {"threadId": "thread", "turnId": "turn", "item": item}
+            collector.observe("item/started", params)
+            item.update(status="completed", exitCode=0, aggregatedOutput="VEGA_CHECK_V1 True")
+            collector.observe("item/completed", params)
+            assert collector.result
+            result.worker_checks = collector.result
+            if case == "drift":
+                (repo_path / "src/one.py").write_text("value = 2\n")
+            return result
+
+    reviewer = _ReviewerRunner(["request_changes"])
+    worker = Worker(["src/one.py"])
+    adapter = SupervisorAgentProviderAdapter(
+        workspace, worker_runner=worker,
+        loop_runtime=LoopAutomationRuntime(workspace, reviewer_runner=reviewer),
+        finish_runtime=FinishRuntime(workspace),
+    )
+    result = adapter._run_once(approved.run_dir.name, timeout_seconds=60)
+    assert reviewer.calls == worker.calls == 1
+    assert result.state.allowed_actions == ["repair", "replan", "human"]
+    prompt = reviewer.prompts[0]
+    assert ("completed_exit_0_debug_marker" in prompt) == (case == "valid")
+    assert material in prompt
+    assert ("1:normal:Eq:int" in prompt) == (case == "valid")
+    assert "VEGA_CHECK_V1" not in prompt and "from one import read" not in prompt
+
+
 @pytest.mark.parametrize("acceptance_source", ["valid", "outside", "missing"])
 def test_failed_candidate_generates_fix_packet_for_next_attempt(
     tmp_path: Path,
