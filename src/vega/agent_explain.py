@@ -280,10 +280,10 @@ def _phase_explanation(
             reason_code="environment.prepare_policy_mismatch" if preparation_issue else "approval.contract_required",
             source="phase",
             actor="批准策略",
-            reason=str(preparation_issue or "当前 Change Contract 尚未获得有效批准。"),
+            reason=str(status["next_step"]) if preparation_issue or plan.unresolved_decisions else "当前 Change Contract 尚未获得有效批准。",
             facts=[f"Plan revision 为 {state.plan_revision}"],
-            unknowns=[] if preparation_issue else ["人工是否接受当前目标、范围、验证和风险边界"],
-            safe_actions=["revise", "stop"] if preparation_issue else ["approve", "revise", "stop"],
+            unknowns=[] if preparation_issue or plan.unresolved_decisions else ["人工是否接受当前目标、范围、验证和风险边界"],
+            safe_actions=["revise", "stop"] if preparation_issue or plan.unresolved_decisions else ["approve", "revise", "stop"],
             evidence_refs=[*_base_refs(state), "agent-plan.json"],
         )
     if state.phase == "completed":

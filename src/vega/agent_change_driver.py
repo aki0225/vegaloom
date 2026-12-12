@@ -291,7 +291,7 @@ class AgentChangeDriver:
                 )
             self._event("bounded 策略已批准当前 Contract")
             return approved
-        confirm = self.confirm if self.interactive else None
+        confirm = self.confirm if self.interactive and not current.plan.unresolved_decisions else None
         snapshot = build_change_approval_snapshot(current, provider_timeout_seconds=self.timeout_seconds) if confirm is not None else None
         if snapshot is None or confirm is None or not confirm(snapshot.prompt):
             return self._attention(
@@ -313,7 +313,7 @@ class AgentChangeDriver:
             return self._attention(
                 exc.current,
                 "approval.snapshot_changed",
-                "确认期间 Contract、Execution Plan 或 Run 状态已变化；请重新查看并批准。",
+                "确认期间 Contract、Execution Plan 或 Run 状态已变化；请重新查看当前计划与授权边界。",
             )
         self._event("当前 Contract 已由人工批准")
         return approved
@@ -466,14 +466,7 @@ class AgentChangeDriver:
         safe_actions: tuple[str, ...] = (),
     ) -> ChangeDriverResult:
         explanation = explain_selected_run(run) if run is not None else None
-        return ChangeDriverResult(
-            run=run,
-            effective_phase=explanation.phase if explanation else None,
-            outcome="attention_required",
-            reason_code=reason_code,
-            message=redact_change_message(message),
-            safe_actions=tuple(explanation.safe_actions) if explanation else safe_actions,
-        )
+        return ChangeDriverResult.attention(run, explanation, reason_code, message, safe_actions)
 
     def _reconcile_planning(self, current: AgentRun, provider: AgentProvider) -> ChangeDriverResult:
         # 已绑定的调查只交回原 Runner 对账；本次调用不得顺势开启第二个 Planner。

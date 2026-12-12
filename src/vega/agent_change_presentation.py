@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from .agent_change_task_card import TaskCardSelection
 from .agent_change_contract import ExecutionWorkItem
@@ -11,6 +11,10 @@ from .agent_run import AgentRun
 from .agent_runtime_support import load_agent_bundle_with_context
 from .redaction import redact_text
 from .project_config import load_project_config
+
+
+if TYPE_CHECKING:
+    from .agent_explain import AgentExplanation
 
 
 _WINDOWS_ABSOLUTE_PATH = re.compile(
@@ -38,6 +42,24 @@ class ChangeDriverResult:
     message: str
     safe_actions: tuple[str, ...] = ()
     effective_phase: AgentPhase | None = None
+
+    @classmethod
+    def attention(
+        cls, run: AgentRun | None, explanation: AgentExplanation | None,
+        reason_code: str, message: str, safe_actions: tuple[str, ...],
+    ) -> ChangeDriverResult:
+        if (run and run.plan.unresolved_decisions and explanation
+                and reason_code in {"approval.contract_required", "approval.bounded_rejected"}):
+            prefix = "bounded 策略未放行。" if reason_code == "approval.bounded_rejected" else ""
+            message = prefix + explanation.reason
+        return cls(
+            run=run,
+            effective_phase=explanation.phase if explanation else None,
+            outcome="attention_required",
+            reason_code=reason_code,
+            message=redact_change_message(message),
+            safe_actions=tuple(explanation.safe_actions) if explanation else safe_actions,
+        )
 
     @property
     def exit_code(self) -> int:
@@ -68,6 +90,18 @@ class ChangeApprovalSnapshot:
     execution_plan_digest: str
 
 
+def decision_guidance(decisions: list[str]) -> str:
+    """问题来自未批准计划，限制展示数量、长度和终端控制字符。"""
+    questions = []
+    # 先按原文脱敏，再处理控制符并检查规范化后的单行内容，最后才截断。
+    for item in decisions[:3]:
+        clean = "".join(c if c.isprintable() else " " for c in redact_change_message(item))
+        text = redact_change_message(" ".join(clean.split())) or "问题内容无法显示"
+        questions.append(text if len(text) <= 120 else text[:119] + "…")
+    more = f"（另有 {len(decisions) - 3} 项，见 execution-plan.json）" if len(decisions) > 3 else ""
+    return f"请先澄清以下问题，再修订计划：{'；'.join(questions)}{more}"
+
+
 def build_change_approval_snapshot(
     current: AgentRun, *, provider_timeout_seconds: int | None = None,
 ) -> ChangeApprovalSnapshot:
@@ -81,6 +115,8 @@ def build_change_approval_snapshot(
         raise ValueError("当前 Run 缺少 Change Contract")
     contract = context.contract
     execution_plan = context.execution_plan
+    if execution_plan.unresolved_decisions:
+        raise ValueError(decision_guidance(execution_plan.unresolved_decisions))
     config = load_project_config(context.worktree.worktree_path)
     timeout_source = (
         "项目 verification.timeout_seconds"
@@ -135,8 +171,6 @@ def build_change_approval_snapshot(
         *_items(execution_plan.implementation_strategy),
         "额外检查：",
         *_items(execution_plan.additional_checks),
-        "未解决决策：",
-        *_items(execution_plan.unresolved_decisions),
         "执行步骤：",
         *_render_work_items(execution_plan.work_items),
         "",

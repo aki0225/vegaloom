@@ -173,6 +173,13 @@ def build_agent_status_projection(
                 "phase": "needs_human", "next_step": preparation_issue,
                 "allowed_actions": ["replan", "human"],
             })
+        elif state.phase == "awaiting_approval" and plan.unresolved_decisions:
+            from .agent_change_presentation import decision_guidance
+
+            card = card.model_copy(update={
+                "next_step": decision_guidance(plan.unresolved_decisions),
+                "allowed_actions": ["replan", "human"],
+            })
     operation_kind = bound_operation_kind(run_dir, state) if state.active_operation_id else None
     execution, card = execution_for_display(
         run_dir, state, child_status, operation_kind, card, AGENT_PHASE_STATUS[card.phase],
