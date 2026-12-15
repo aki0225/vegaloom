@@ -348,6 +348,9 @@ class SupervisorAgentVerificationRetry:
                 load_project_config(prepared.repo),
                 persistent_session=self.persistent_sessions,
                 attempt_number=attempt_number,
+                acceptance_supplement=(
+                    prepared.acceptance_supplement if prepared.retry_reason == "acceptance_supplement" else None
+                ),
                 timeout_seconds=self.timeout_seconds,
                 progress_reporter=self.progress_reporter,
                 event_reporter=self._event,

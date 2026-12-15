@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from .agent_contract import GitOidText
 from .execution_paths import ExecutionPathGuard
 from .loop_evidence import LoopEvidenceValidationSnapshot
-from .redaction import assert_not_sensitive_path, redact_text
+from .redaction import assert_not_sensitive_path, redact_value
 from .review_contract import ReviewVerdict
 from .verification_summary import bounded_output
 
@@ -70,10 +70,10 @@ def read_submission(workspace: Path, path: Path, run_id: str, candidate_sha: str
 
     records = [{key: redact_change_message(value) for key, value in record.model_dump().items()}
                for record in submission.records]
-    return redact_text(json.dumps({
+    return json.dumps(redact_value({
         "authority": "untrusted_host_acceptance_statement",
         **submission.model_dump(mode="json"), "records": records,
-    }, ensure_ascii=False))
+    }), ensure_ascii=False)
 
 
 def require_acceptance_verdict(evidence: LoopEvidenceValidationSnapshot) -> ReviewVerdict:
