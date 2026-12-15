@@ -780,6 +780,39 @@
         "daily-session-acceptance",
         "pr-ci"
       ]
+    },
+    {
+      "id": "V2-01",
+      "title": "统一首轮与重试的候选处置判定",
+      "summary": "仅复用接受、还原返修或保留现场的同义判断，取证、锁与执行仍由原路径负责。",
+      "depends_on": ["DAILY-02"],
+      "acceptance": [
+        "首轮、审查超时恢复、补验、验证失败重试、无候选、待人工和最终集成的状态、调用次数、候选去向与证据引用保持一致",
+        "保持原处置顺序、日志和集成条件，产品代码净减少，不增加模块或圈复杂度"
+      ],
+      "required_checks": ["affected-tests", "architecture-growth", "repository-hygiene", "plan-state", "pr-ci"]
+    },
+    {
+      "id": "V2-02",
+      "title": "试点低风险任务的验收前置和失败反馈",
+      "summary": "在原有批准范围和执行入口内，试验提前确定专项检查、换候选复测及反馈实测差异，默认关闭。",
+      "depends_on": ["V2-01"],
+      "acceptance": [
+        "按批准依据冻结检查与相邻对照，绑定受测候选、入口和结果；缺证、越界、异常退出及已知反例不放行",
+        "复用原验证、独立审查、返修与预算，用错误版和修复版验证逐版执行，并在默认预算下验证真实低风险任务无人交付和独立外测"
+      ],
+      "required_checks": ["affected-tests", "real-task-acceptance", "architecture-growth", "repository-hygiene", "plan-state", "pr-ci"]
+    },
+    {
+      "id": "V2-03",
+      "title": "独立四组评测与迁移决策",
+      "summary": "按预登记对比原生模型、现版、试点及现版加同一检查，依据交付、安全和成本决定是否迁移。",
+      "depends_on": ["V2-02"],
+      "acceptance": [
+        "隔离外测和独立会话，统一预算，保留首败与全部分母，分列正确补丁、无人交付、错误放行、介入和成本",
+        "依据预登记决策线说明保留、停止或有限迁移的理由及回退条件，未获批准不切换默认路径"
+      ],
+      "required_checks": ["paired-evaluation", "repository-hygiene", "plan-state", "pr-ci"]
     }
   ]
 }

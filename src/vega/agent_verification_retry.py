@@ -22,7 +22,7 @@ from .agent_plan_scope import (
     write_plan_scope_pair,
 )
 from .agent_contract import AgentObservation
-from .agent_change_control import retry_integration_attempts
+from .agent_change_control import candidate_outcome, retry_integration_attempts
 from .agent_operation import operation_ref, reserve_operation_identity
 from .agent_persistence import (
     append_agent_trace,
@@ -379,17 +379,7 @@ class SupervisorAgentVerificationRetry:
     ) -> AgentRun:
         if prepared.candidate_ref is None:
             return routed
-        outcome = None
-        if observation.work_item_completed and routed.state.phase in {
-            "ready",
-            "finalizing",
-        }:
-            outcome = "accept"
-        elif (
-            routed.state.phase == "ready"
-            and "repair" in routed.state.allowed_actions
-        ):
-            outcome = "repair"
+        outcome = candidate_outcome(routed.state, observation.work_item_completed)
         if outcome is None:
             return routed
         settled = self.runtime.settle_candidate(

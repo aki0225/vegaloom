@@ -7,6 +7,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from .acceptance_submission import review_material
+from .agent_change_control import candidate_outcome
 from .agent_change_core import CoreChild
 from .agent_worker_evidence import (
     ExecutedWorkerAttempt,
@@ -310,11 +311,7 @@ class _AttemptReconciler:
     ) -> AgentRun:
         if self.candidate_ref is None:
             return routed
-        outcome = None
-        if work_item_completed and routed.state.phase in {"ready", "finalizing"}:
-            outcome = "accept"
-        elif routed.state.phase == "ready" and "repair" in routed.state.allowed_actions:
-            outcome = "repair"
+        outcome = candidate_outcome(routed.state, work_item_completed)
         if outcome is None:
             return routed
         routed = self.pipeline.runtime.settle_candidate(

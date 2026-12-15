@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "event_id": "20261215T150645Z-V2-01-completed",
+  "plan_id": "vega-agent-evolution",
+  "item_id": "V2-01",
+  "transition": "completed",
+  "recorded_at": "2026-12-15T15:06:45Z",
+  "summary": "首轮与重试共用候选处置判定，七类行为已通过本地定向回归。pr-ci 为合并前必需检查，此事件不表示 CI 已通过，合并后才成为主线事实。",
+  "evidence": {
+    "pull_requests": [],
+    "commits": [],
+    "checks": [
+      "affected-tests",
+      "architecture-growth",
+      "repository-hygiene",
+      "plan-state",
+      "pr-ci"
+    ],
+    "artifacts": [
+      "src/vega/agent_change_control.py",
+      "tests/supervisor/test_agent_change_run.py",
+      "tests/supervisor/test_agent_provider_adapter.py",
+      "tests/supervisor/test_agent_reviewer_timeout_retry.py"
+    ]
+  }
+}

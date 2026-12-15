@@ -74,6 +74,14 @@ def requires_final_integration_review(
     )
 
 
+def candidate_outcome(state: AgentState, work_item_completed: bool) -> str | None:
+    if work_item_completed and state.phase in {"ready", "finalizing"}:
+        return "accept"
+    if state.phase == "ready" and "repair" in state.allowed_actions:
+        return "repair"
+    return None
+
+
 def retry_integration_attempts(
     retry_reason: str, run_dir: Path, state: AgentState, plan: AgentPlan,
 ) -> int:
