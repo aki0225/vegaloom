@@ -54,6 +54,8 @@ class ChangeDriverResult:
                 and reason_code in {"approval.contract_required", "approval.bounded_rejected"}):
             prefix = "bounded 策略未放行。" if reason_code == "approval.bounded_rejected" else ""
             message = prefix + explanation.reason
+        if reason_code == "workflow.needs_human" and explanation and explanation.reason_code == "gate.review.blocked":
+            message = explanation.reason
         candidate_sha = None
         facts: tuple[str, ...] = ()
         if (reason_code == "workflow.needs_human" and run and run.state.active_candidate_sha

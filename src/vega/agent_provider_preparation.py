@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
-from .acceptance_submission import AcceptanceRecord
+from .review_checks import independent_records
 from .agent_change_run import load_change_run_context
 from .agent_change_control import (
     aggregate_final_review_verdict,
@@ -396,26 +396,16 @@ def _git_output(repo: Path, args: list[str]) -> str:
 def _integration_acceptance(content: str | None, run_id: str, candidate_sha: str) -> str:
     if content is None:
         return ""
-    # read_submission 已校验原始长度，脱敏占位符可能比原值更长。
     payload = json.loads(content)
     if (
         not isinstance(payload, dict)
-        or payload.keys() != {"authority", "run_id", "candidate_sha", "records"}
+        or payload.keys() - {"rechecks"} != {"authority", "run_id", "candidate_sha", "records"}
         or payload["authority"] != "untrusted_host_acceptance_statement"
     ):
         raise ValueError("最终集成审查的验收补充无效")
     if payload["run_id"] != run_id or payload["candidate_sha"] != candidate_sha:
         raise ValueError("验收补充与最终集成审查的 Run/Candidate 绑定不一致")
-    records = payload["records"]
-    allowed = {"host_observation", "tool_transcript"}
-    if not isinstance(records, list) or not 1 <= len(records) <= 4 or not all(
-        isinstance(record, dict) and record.keys() == AcceptanceRecord.model_fields.keys()
-        and all(isinstance(value, str) and value.strip() for value in record.values())
-        and record["source"] in allowed | {"worker_report"}
-        for record in records
-    ):
-        raise ValueError("最终集成审查的验收补充记录无效")
-    payload["records"] = [record for record in records if record["source"] in allowed]
+    payload["records"] = independent_records(payload["records"], allow_worker="rechecks" not in payload)
     if not payload["records"]:
         return ""
     return (

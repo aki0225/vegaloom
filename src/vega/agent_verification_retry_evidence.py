@@ -246,14 +246,7 @@ def load_bound_source_finish(
     return finish, expected_sha256
 
 
-def _require_tracked_workspace_continuity(
-    run_dir: Path,
-    observation: AgentObservation,
-    finish: dict[str, object],
-    snapshot: ReviewWorkspaceSnapshot,
-) -> None:
-    """允许验证环境变化，但要求待提交的 Git 事实与原审查快照完全一致。"""
-
+def bound_review_snapshot(run_dir: Path, finish: dict) -> dict:
     freshness = finish.get("evidence_freshness")
     if not isinstance(freshness, dict):
         raise ValueError("原始 Finish 缺少可绑定的审查快照")
@@ -263,7 +256,7 @@ def _require_tracked_workspace_continuity(
     if (
         not isinstance(source_run, str)
         or not isinstance(snapshot_id, str)
-        or trusted_fingerprint != observation.workspace_fingerprint
+        or not isinstance(trusted_fingerprint, str)
     ):
         raise ValueError("原始 Finish 无法绑定受信审查快照")
     try:
@@ -283,10 +276,23 @@ def _require_tracked_workspace_continuity(
         evidence_snapshot_id != snapshot_id
         or canonical_digest(snapshot_payload) != snapshot_id
         or evidence.get("source_run") != source_run
-        or evidence.get("workspace_fingerprint") != observation.workspace_fingerprint
+        or evidence.get("workspace_fingerprint") != trusted_fingerprint
     ):
         raise ValueError("原始受信审查快照的身份或摘要不匹配")
+    return evidence
 
+
+def _require_tracked_workspace_continuity(
+    run_dir: Path,
+    observation: AgentObservation,
+    finish: dict[str, object],
+    snapshot: ReviewWorkspaceSnapshot,
+) -> None:
+    """允许验证环境变化，但要求待提交的 Git 事实与原审查快照完全一致。"""
+
+    evidence = bound_review_snapshot(run_dir, finish)
+    if evidence["workspace_fingerprint"] != observation.workspace_fingerprint:
+        raise ValueError("原始 Finish 无法绑定受信审查快照")
     current_hashes = {
         "head_sha": snapshot.head_sha,
         "status_sha256": snapshot.status_sha256,

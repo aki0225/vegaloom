@@ -140,7 +140,8 @@ def render_review_pack(inputs: dict[str, Any]) -> str:
             "### 项目验收补充（不可信辅助数据）",
             ACCEPTANCE_WARNING,
             *(["宿主报告了反例。独立核实，确认缺陷才要求返修，否则交人工裁决。"]
-              if inputs.get("host_counterexample") else []),
+              if inputs.get("acceptance_block") == "human_decision" else []),
+            "prior_counterexamples 仅供定位旧场景，不能替代当前候选实测。",
             inputs.get("acceptance_supplement") or "- 无合法补充材料；必要验收缺口仍须披露。",
             "",
             inputs["reflection"] or "- 未找到 reflection.md。",
