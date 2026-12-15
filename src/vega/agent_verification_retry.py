@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
+from .acceptance_submission import prior_counterexamples, review_material
 from .agent_change_core import CoreChild
 from .agent_worker_evidence import (
     decision_label,
@@ -153,7 +154,10 @@ class SupervisorAgentVerificationRetry:
             if acceptance_file is not None:
                 from .acceptance_submission import archive_submission, read_submission
 
-                content = read_submission(self.workspace, acceptance_file, run_dir.name, prepared.candidate_sha or "")
+                content = read_submission(
+                    self.workspace, acceptance_file, run_dir.name, prepared.candidate_sha or "",
+                    required=tuple(prior_counterexamples(run_dir, prepared.state)),
+                )
                 archive_submission(run_dir, operation_id, content)
                 prepared = replace(prepared, acceptance_supplement=content)
             bound = self._bind(prepared, operation_id)
@@ -261,7 +265,9 @@ class SupervisorAgentVerificationRetry:
                     reviewer_name=provider_runner,
                     commands=prepared.work_item.verification,
                     retry_baseline=prepared.core_workspace_baseline,
-                    acceptance_supplement=prepared.acceptance_supplement,
+                    acceptance_supplement=review_material(
+                        prepared.run_dir, prepared.state, prepared.before.head_sha, prepared.acceptance_supplement,
+                    ),
                 )
                 finish_summary = child.load_summary()
             after = capture_bound_workspace(prepared.run_dir)

@@ -18,7 +18,7 @@ from .agent_contract import (
     NonEmptyText,
     StrictAgentModel,
 )
-from .agent_persistence import read_agent_trace
+from .agent_persistence import load_agent_checkpoint, read_agent_trace
 from .agent_operation import operation_ref
 from .redaction import write_redacted_json_once
 from .review_contract import ReviewVerdict
@@ -256,9 +256,16 @@ def guard_change_decision_budget(
 ) -> AgentDecision:
     """在发布 repair 前确认下一轮仍有 Worker 与 Review 预算。"""
 
+    exhausted: list[str] = []
+    if decision.reason_code == "gate.review.blocked":
+        if budget.verification_retries_used >= budget.max_verification_retries:
+            exhausted.append(f"验证重试 {budget.verification_retries_used}/{budget.max_verification_retries}")
+        if budget.review_rounds_used >= budget.max_review_rounds:
+            exhausted.append(f"审查 {budget.review_rounds_used}/{budget.max_review_rounds}")
+        if exhausted:
+            return decision.model_copy(update={"reason": decision.reason + " 已耗尽预算：" + "，".join(exhausted)})
     if decision.selected_action != "repair":
         return decision
-    exhausted: list[str] = []
     if budget.repair_rounds_used >= budget.max_repair_rounds:
         exhausted.append(
             f"Repair {budget.repair_rounds_used}/{budget.max_repair_rounds}"
@@ -336,35 +343,79 @@ def _review_rounds_for_work_item(
         if (
             observation.work_item_id == work_item_id
             and observation.review != "not_run"
-            and not _is_bound_core_recheck(run_dir, observation)
+            and not _bound_operation(run_dir, observation, core_only=True)
         ):
             total += 1
     return total
 
 
-def _is_bound_core_recheck(run_dir: Path, observation: AgentObservation) -> bool:
-    """只有不可变 operation 身份与哈希一致，才不计为新的模型审查轮次。"""
+def _bound_operation(run_dir: Path, observation: AgentObservation, *, core_only: bool) -> dict:
+    """核对操作身份和哈希；仅核心重算可豁免审查计数。"""
 
     if observation.operation_id is None:
-        return False
+        return {}
     ref = operation_ref(observation.operation_id)
     if ref not in observation.evidence_refs:
-        return False
+        return {}
     path = (run_dir / ref).resolve(strict=True)
     if not path.is_relative_to(run_dir.resolve(strict=True)):
-        raise ValueError("核心重算 operation 引用越过 run 边界")
+        raise ValueError("operation 引用越过 run 边界")
     content = path.read_bytes()
     payload = json.loads(content.decode("utf-8"))
-    if not isinstance(payload, dict) or payload.get("retry_reason") != "core_evidence_recheck":
-        return False
+    if core_only and (not isinstance(payload, dict) or payload.get("retry_reason") != "core_evidence_recheck"):
+        return {}
+    kinds = ("verification_retry",) if core_only else ("verification_retry", "worker")
     if (
-        hashlib.sha256(content).hexdigest() != observation.evidence_sha256.get(ref)
-        or payload.get("operation_kind") != "verification_retry"
+        not isinstance(payload, dict) or hashlib.sha256(content).hexdigest() != observation.evidence_sha256.get(ref)
+        or payload.get("operation_kind") not in kinds
         or payload.get("authority") != "agent_operation"
         or payload.get("run_id") != run_dir.name
         or payload.get("operation_id") != observation.operation_id
         or payload.get("child_run") != observation.child_run
         or payload.get("work_item_id") != observation.work_item_id
     ):
-        raise ValueError("核心重算 operation 身份或哈希无效，不能豁免 Review 计数")
-    return True
+        raise ValueError("operation 身份或哈希无效")
+    return payload
+
+
+def _repair_observation(run_dir: Path, state: AgentState, event: dict) -> AgentObservation:
+    from .agent_checkpoint_history import load_checkpoint_source_pair
+
+    refs = event.get("artifact_refs", [])
+    [ref] = [r for r in refs if isinstance(r, str) and r.startswith("checkpoints/")]
+    path = (run_dir / ref).resolve(strict=True)
+    if path.parent != run_dir / "checkpoints":
+        raise ValueError("返修 Checkpoint 越界")
+    checkpoint = load_agent_checkpoint(path)
+    obs_ref, obs, decision_ref, decision = load_checkpoint_source_pair(run_dir, checkpoint)
+    if (checkpoint.run_id != state.run_id or checkpoint.current_work_item != state.current_work_item
+            or ref != f"checkpoints/{checkpoint.checkpoint_id}.json" or obs.work_item_id != state.current_work_item
+            or decision.selected_action != "repair" or decision.source != "deterministic"
+            or (event["event"] == "supervisor_repair" and not {obs_ref, decision_ref}.issubset(refs))):
+        raise ValueError("返修来源与当前工作项不一致")
+    return obs
+
+
+def repair_submissions(run_dir: Path, state: AgentState):
+    """返修和还原各自保留同一来源对，按 Observation 去重，不能只依赖其中一条事件。"""
+    if state.run_kind != "change":
+        return
+    trace = read_agent_trace(run_dir / "trace.jsonl")
+    retries = [e.get("operation_id") for e in trace if e.get("event") == "verification_retry_committed"
+               and e.get("work_item") == state.current_work_item]
+    seen = set()
+    for event in trace:
+        if (event.get("event") not in ("supervisor_repair", "candidate_restored_for_repair")
+                or event.get("work_item") != state.current_work_item):
+            continue
+        obs = _repair_observation(run_dir, state, event)
+        if obs.observation_id in seen:
+            continue
+        seen.add(obs.observation_id)
+        op = _bound_operation(run_dir, obs, core_only=False)
+        if obs.reviewer_retry_attempt and not op:
+            raise ValueError("返修缺少已绑定的重试操作")
+        if op.get("retry_reason") == "acceptance_supplement":
+            if op["operation_kind"] != "verification_retry" or obs.operation_id not in retries:
+                raise ValueError("补验返修缺少重试预算记录")
+            yield obs, op

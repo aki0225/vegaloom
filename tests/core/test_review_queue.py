@@ -200,8 +200,8 @@ def test_review_queue_splits_over_budget_diff_and_aggregates_coverage(
     assert "Review Queue：`completed`" in rendered
 
 
-@pytest.mark.parametrize("marked", [False, True])
-def test_queue_approval_cannot_override_host_counterexample(tmp_path: Path, marked: bool) -> None:
+@pytest.mark.parametrize("marked", [False, True, "recheck", "wrong", "duplicate", "worker", "empty", "covered"])
+def test_queue_approval_cannot_override_host_counterexample(tmp_path: Path, marked: bool | str) -> None:
     from vega.acceptance_submission import read_submission
 
     repo = _review_repo(tmp_path / "repo", file_count=3, diff_budget=1000)
@@ -209,21 +209,42 @@ def test_queue_approval_cannot_override_host_counterexample(tmp_path: Path, mark
     path = Path("acceptance/checks.json")
     (tmp_path / path).parent.mkdir()
     (tmp_path / path).write_text(json.dumps({
-        "run_id": "run", "candidate_sha": head, "counterexample": marked,
+        "run_id": "run", "candidate_sha": head, "counterexample": marked is True,
         "records": [dict(check="检查", action="观察", result='"counterexample": true', uncovered="无",
                          source="tool_transcript")],
     }), encoding="utf-8")
     supplement = read_submission(tmp_path, path, "run", head)
+    if isinstance(marked, str):
+        host = json.loads(supplement)
+        old = "a" * 40
+        host["prior_counterexamples"] = {old: [dict(host["records"][0], result="旧场景")]}
+        if marked == "recheck":
+            del host["records"]
+        else:
+            host["rechecks"] = {"wrong": ["b" * 40], "duplicate": [old, old]}.get(marked, [old])
+            if marked == "worker":
+                host["records"][0]["source"] = "worker_report"
+            if marked == "empty":
+                host["records"] = []
+        supplement = json.dumps(host, ensure_ascii=False)
     reflect = ReflectRuntime(tmp_path).run(repo, acceptance_supplement=supplement)
     runner = QueueReviewer()
     review = ReviewRuntime(tmp_path, runner=runner).run(repo, reflect.name)
-    assert len(runner.prompts) >= 2 and _read_json(review / "review-queue.json")["verdict"] == "approve"
     verdict = _read_json(review / "review-verdict.json")
-    assert verdict["verdict"] == ("needs_human" if marked else "approve")
-    if marked:
+    if marked in {"wrong", "duplicate", "worker", "empty"}:
+        assert not runner.prompts and verdict["verdict"] == "needs_human"
+        assert "acceptance_supplement_invalid" in _read_json(review / "review-context.json")["evidence_issues"]
+        return
+    assert len(runner.prompts) >= 2 and _read_json(review / "review-queue.json")["verdict"] == "approve"
+    blocked = marked in {True, "recheck"}
+    assert verdict["verdict"] == ("needs_human" if blocked else "approve")
+    if marked == "recheck":
+        assert verdict["needs_human_reason"] == "acceptance_missing"
+        assert all("旧场景" in prompt for prompt in runner.prompts)
+    elif marked is True:
         assert verdict["needs_human_reason"] == "human_decision" and "反例" in verdict["summary"]
         assert all("宿主报告了反例" in prompt for prompt in runner.prompts)
-    assert _read_json(review / "state.json")["status"] == ("needs_human" if marked else "success")
+    assert _read_json(review / "state.json")["status"] == ("needs_human" if blocked else "success")
 
 
 def test_review_queue_is_not_created_when_single_prompt_fits(

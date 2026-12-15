@@ -711,7 +711,7 @@ def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
     assert worker.calls == reviewer.calls == 1
 
 
-@pytest.mark.parametrize("case", ["accepted", "counterexample", "repair", "legacy", "candidate_drift", "policy_drift", "bad", "write_error"])
+@pytest.mark.parametrize("case", ["accepted", "counterexample", "repair", "recheck", "damaged", "legacy", "candidate_drift", "policy_drift", "bad", "write_error"])
 def test_acceptance_submission_rechecks_candidate_without_worker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str,
 ) -> None:
@@ -719,14 +719,15 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
     from vega.agent_verification_retry import SupervisorAgentVerificationRetry
     import vega.acceptance_submission as submission
 
-    workspace, approved = _approved_change(tmp_path)
+    workspace, approved = _approved_change(tmp_path, max_verification_retries=2 if case == "recheck" else 1)
     reviewer = _Reviewer(["legacy" if case == "legacy" else "acceptance_missing", "success"])
     worker = _Worker()
     loop = LoopAutomationRuntime(workspace, reviewer_runner=reviewer)
-    pending = SupervisorAgentProviderAdapter(
+    adapter = SupervisorAgentProviderAdapter(
         workspace, worker_runner=worker, loop_runtime=loop,
         finish_runtime=FinishRuntime(workspace),
-    ).run(approved.run_dir.name, timeout_seconds=60)
+    )
+    pending = adapter.run(approved.run_dir.name, timeout_seconds=60)
     assert pending.state.phase == "needs_human"
     assert worker.calls == reviewer.calls == 1
     from vega.agent_runtime_support import load_agent_bundle
@@ -742,7 +743,7 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
                      "result": "HOST_ACCEPTANCE_SENTINEL：观察到帮助文本", "uncovered": "未覆盖网络",
                      "source": "host_observation"}],
     }
-    if case in {"counterexample", "repair"}:
+    if case in {"counterexample", "repair", "recheck", "damaged"}:
         payload["counterexample"] = True
         payload["records"][0]["result"] = "预期帮助文本，实得空白 token=x"
     path.write_text(json.dumps(payload), encoding="utf-8")
@@ -769,7 +770,7 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
         assert blocked.exit_code == 2 and blocked.reason_code == "workflow.needs_human"
         assert blocked.as_payload().keys().isdisjoint({"candidate_sha", "facts"})
         assert "review.supplement" not in blocked.safe_actions
-    if case == "repair":
+    if case in {"repair", "recheck", "damaged"}:
         reviewer.outcomes[1] = "request_changes"
         reviewer.findings = [dict(severity="major", title="缺少帮助文本", evidence="预期帮助文本，实得空白")]
         routed = retry.run(pending.run_dir.name, retry_reason="acceptance_supplement",
@@ -778,6 +779,7 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
         [packet] = pending.run_dir.glob("fix-packets/*.json")
         assert json.loads(packet.read_bytes())["findings"][0]["evidence"] == reviewer.findings[0]["evidence"]
         assert worker.calls == 1 and reviewer.calls == 2
+        _check_repair_retest(case, adapter, driver, routed, worker, reviewer, path, payload)
         return
     if case == "counterexample":
         result = driver.change(run=pending.run_dir.name, acceptance_file=path.relative_to(workspace))
@@ -839,6 +841,66 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
         after = {p.relative_to(pending.run_dir): p.read_bytes() for p in pending.run_dir.rglob("*") if p.is_file()}
         assert after == before
         assert worker.calls == reviewer.calls == 1
+
+
+def _check_repair_retest(case, adapter, driver, routed, worker, reviewer, path, payload):
+    from vega.agent_explain import build_agent_explanation
+
+    old = payload["candidate_sha"]
+    if case == "damaged":
+        [archive] = routed.run_dir.glob("verification-retries/*/acceptance.json")
+        archive.write_text(json.dumps(dict(json.loads(archive.read_bytes()), counterexample=1)), encoding="utf-8")
+    reviewer.outcomes.append("success")
+    reviewer.findings.clear()
+    run = adapter.run(routed.run_dir.name, timeout_seconds=60)
+    assert run.state.phase == "needs_human"
+    if case == "damaged":
+        assert reviewer.calls == 2
+        return
+    assert worker.calls == 2 and reviewer.calls == 3
+    assert old in reviewer.prompts[-1] and "预期帮助文本" in reviewer.prompts[-1]
+    assert "token=x" not in reviewer.prompts[-1]
+    gap = build_agent_explanation(run.run_dir, run.state, run.plan)
+    if case == "repair":
+        from vega.acceptance_submission import prior_counterexamples
+
+        trace = run.run_dir / "trace.jsonl"
+        events = trace.read_text(encoding="utf-8").splitlines()
+        for missing in ("supervisor_repair", "verification_retry_committed"):
+            kept = [line for line in events if json.loads(line)["event"] != missing]
+            assert len(kept) == len(events) - 1
+            trace.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            if missing == "supervisor_repair":
+                assert list(prior_counterexamples(run.run_dir, run.state)) == [old]
+            else:
+                with pytest.raises(ValueError, match="预算记录"):
+                    prior_counterexamples(run.run_dir, run.state)
+        assert "验证重试 1/1" in gap.reason and "review.supplement" not in gap.safe_actions
+        return
+    assert gap.reason_code == "review.acceptance_missing" and "review.supplement" in gap.safe_actions
+    assert any(old in fact and "预期帮助文本" in fact and "acceptance.json" in fact and "token=x" not in fact for fact in gap.facts)
+    payload.pop("counterexample")
+    payload["candidate_sha"] = run.state.active_candidate_sha
+    assert payload["candidate_sha"] and payload["candidate_sha"] != old
+    record = payload["records"][0]
+    record["result"] = "新候选帮助文本复测正常"
+
+    def submit():
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return driver.change(run=run.run_dir.name, acceptance_file=Path("acceptance-input/checks.json"))
+
+    for refs in ([], [payload["candidate_sha"]], [old, old]):
+        payload["rechecks"] = refs
+        with pytest.raises(ValueError):
+            submit()
+    payload["rechecks"] = [old]
+    record["source"] = "worker_report"
+    with pytest.raises(ValueError):
+        submit()
+    record["source"] = "tool_transcript"
+    assert submit().run.state.phase == "completed"
+    assert worker.calls == 2 and reviewer.calls == 5
+    assert "新候选帮助文本复测正常" in reviewer.prompts[-1]
 
 
 def test_multi_item_verification_revision_preserves_source_evidence_gate(tmp_path: Path):

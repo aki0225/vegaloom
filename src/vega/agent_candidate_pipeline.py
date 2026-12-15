@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from .acceptance_submission import review_material
 from .agent_change_core import CoreChild
 from .agent_worker_evidence import (
     ExecutedWorkerAttempt,
@@ -187,6 +188,9 @@ class _AttemptReconciler:
                 worker_name=self.prepared.worker_name,
                 reviewer_name=self.prepared.reviewer_name,
                 commands=self.prepared.verification_commands,
+                acceptance_supplement=review_material(
+                    self.prepared.run_dir, self.prepared.state, self.candidate.candidate_sha,
+                ) if self.candidate else "",
             )
             self.finish_summary = child.load_summary()
         except (OSError, ValueError, ValidationError) as exc:
