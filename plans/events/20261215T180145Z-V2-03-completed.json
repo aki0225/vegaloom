@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "event_id": "20261215T180145Z-V2-03-completed",
+  "plan_id": "vega-agent-evolution",
+  "item_id": "V2-03",
+  "transition": "completed",
+  "recorded_at": "2026-12-15T18:01:45Z",
+  "summary": "四组 48 格首轮及独立外测、有限退出验收已完成。默认版、试点版和默认版加同一专项分别无人交付 5、2、3 题。保留默认，暂停推广，不发布。pr-ci 为合并前必需检查，本事件不表示 CI 已通过。",
+  "evidence": {
+    "pull_requests": [],
+    "commits": [],
+    "checks": [
+      "paired-evaluation",
+      "repository-hygiene",
+      "plan-state",
+      "pr-ci"
+    ],
+    "artifacts": [
+      "eval/vega-v2-paired.md",
+      "eval/vega-v2-paired.csv",
+      "docs/ROADMAP.md"
+    ]
+  }
+}
