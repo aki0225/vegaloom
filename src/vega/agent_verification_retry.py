@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .acceptance_submission import prior_counterexamples, review_material
+from .agent_environment_preparation import candidate_check
 from .agent_change_core import CoreChild
 from .agent_worker_evidence import (
     decision_label,
@@ -251,7 +252,8 @@ class SupervisorAgentVerificationRetry:
                 self.provider,
                 persistent_session=self.persistent_sessions,
             )
-            child = CoreChild(prepared.child_dir, prepared.repo, self.finish_runtime)
+            check = candidate_check(prepared.run_dir, prepared.state, prepared.child_dir)
+            child = CoreChild(prepared.child_dir, prepared.repo, self.finish_runtime, check)
             if prepared.retry_reason == "core_evidence_recheck":
                 from .agent_core_recheck import require_rechecked_finish
 

@@ -425,6 +425,7 @@ class AgentState(StrictAgentModel):
     approved_plan_digest: Sha256Text | None = None
     contract_revision: int | None = Field(default=None, ge=1)
     approved_contract_digest: Sha256Text | None = None
+    baseline_sha256: Sha256Text | None = None
     execution_plan_revision: int | None = Field(default=None, ge=1)
     accepted_checkpoint_sha: GitOidText | None = None
     active_candidate_sha: GitOidText | None = None

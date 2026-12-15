@@ -23,6 +23,7 @@ class BoundedApprovalConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
+    baseline_check: str | None = Field(default=None, min_length=1, max_length=1000)
     policy_id: str | None = None
     allowed_paths: list[str] = Field(default_factory=list, max_length=128)
     max_changed_files: int | None = Field(default=None, ge=1, le=10_000)
@@ -96,6 +97,8 @@ def bounded_approval_policy_digest(config: ProjectConfig) -> str:
         "budget": config.budget.model_dump(mode="json"),
         "scope": config.scope.model_dump(mode="json"),
     }
+    if config.approval.bounded.baseline_check is None:
+        payload["approval"].pop("baseline_check")
     encoded = json.dumps(
         payload,
         ensure_ascii=False,
@@ -117,5 +120,6 @@ def render_bounded_approval_summary(config: BoundedApprovalConfig) -> list[str]:
         f"- 启用：`{config.enabled}`",
         f"- 策略 ID：`{config.policy_id or '未配置'}`",
         f"- 允许路径：{paths}",
+        *([f"- 首次写入前按验证超时执行一次基线：`{config.baseline_check}`"] if config.baseline_check else []),
         "",
     ]

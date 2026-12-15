@@ -419,6 +419,10 @@ class SupervisorAgentProviderAdapter:
         child_dir: Path,
         candidate: CandidateCommit,
     ) -> None:
+        from .agent_environment_preparation import baseline_material
+
+        assert prepared.change_context is not None
+        baseline = baseline_material(prepared.run_dir, prepared.state, prepared.change_context)
         initialized = initialize_change_core_child(
             self.loop_runtime,
             child_dir.name,
@@ -430,7 +434,7 @@ class SupervisorAgentProviderAdapter:
             ),
             comparison_base_sha=candidate.parent_sha,
             comparison_paths=tuple(candidate.changed_files),
-            acceptance_supplement=prepared.acceptance_supplement,
+            acceptance_supplement=prepared.acceptance_supplement, baseline=baseline,
         )
         if initialized.resolve() != child_dir.resolve():
             raise ValueError("预留 child 初始化到了不同目录")

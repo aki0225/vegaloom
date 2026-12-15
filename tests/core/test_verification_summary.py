@@ -81,3 +81,41 @@ def test_only_actual_execution_log_is_referenced(tmp_path, monkeypatch, with_log
     assert ("executions/verification-01/process-output.txt" in text) is with_log
     if with_log:
         assert raw.read_text(encoding="utf-8") == "raw fixture"
+
+
+@pytest.mark.parametrize(("name", "body", "code"), [
+    ("test_case", "", 0), ("test_case", "<failure/>", 1),
+    ("test_case", "<skipped/>", 0), ("other", "", 0), ("test_case", "<error/>", 1),
+    ("", "", 0), ("test_case", "", 1), ("test_case", "<failure/>", 17),
+])
+def test_targeted_pytest_requires_exact_execution(tmp_path, name, body, code):
+    from vega.verification import checked_pytest_cases
+
+    case = f'<testcase classname="test_a" name="{name}">{body}</testcase>' if name else ""
+    failures = int("failure" in body)
+    (tmp_path / "cases.xml").write_text(
+        f'<testsuites><testsuite tests="1" failures="{failures}" skipped="0" errors="0">{case}</testsuite></testsuites>'
+    )
+    command = "python -I -B -m pytest --junitxml={{vega_verification_temp}}/cases.xml test_a.py::test_case"
+    if name == "test_case" and (body, code) in [("", 0), ("<failure/>", 1)]:
+        assert checked_pytest_cases(command, tmp_path, code) == {
+            "test_a.py::test_case": "failed" if code else "passed",
+        }
+    else:
+        with pytest.raises(ValueError):
+            checked_pytest_cases(command, tmp_path, code)
+
+
+@pytest.mark.parametrize("change", [
+    ("testsuites", "notsuite"), ('skipped="0"', 'skipped="1"'), ('tests="1"', 'tests="0"'),
+    ('errors="0"', 'errors="1"'), ('failures="0"', 'failures="1"'), ("<testcase ", '<testcase status="notrun" '),
+])
+def test_targeted_pytest_rejects_conflicting_totals(tmp_path, change):
+    from vega.verification import checked_pytest_cases
+
+    xml = ('<testsuites><testsuite tests="1" failures="0" skipped="0" errors="0">'
+           '<testcase classname="test_a" name="test_case"/></testsuite></testsuites>')
+    (tmp_path / "cases.xml").write_text(xml.replace(*change))
+    command = "python -I -B -m pytest --junitxml={{vega_verification_temp}}/cases.xml test_a.py::test_case"
+    with pytest.raises(ValueError):
+        checked_pytest_cases(command, tmp_path, 0)

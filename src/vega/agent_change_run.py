@@ -36,6 +36,7 @@ class ChangeRunContext:
     contract: ChangeContract
     execution_plan: ExecutionPlan
     worktree: ManagedChangeWorktree
+    baseline_check: str | None = None
 
 
 def project_agent_plan(
@@ -263,16 +264,19 @@ def load_change_run_context(
     worktree = managed_worktree_from_metadata(metadata)
     if worktree.run_id != state.run_id:
         raise ValueError("ChangeRun Worktree 与 State run_id 不一致")
+    check = None
     if state.phase not in {"planning", "awaiting_approval"} and not unapproved_cancellation:
-        validate_bounded_approval_freshness(
+        check = validate_bounded_approval_freshness(
             worktree.worktree_path,
             contract,
             execution_plan,
         )
+    if state.active_candidate_sha and check and not state.baseline_sha256:
+        raise ValueError("专项候选缺少受保护的基线摘要")
     return ChangeRunContext(
         contract=contract,
         execution_plan=execution_plan,
-        worktree=worktree,
+        worktree=worktree, baseline_check=check,
     )
 
 

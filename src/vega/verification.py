@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+from xml.etree import ElementTree
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,6 +70,7 @@ def run_project_verification(
     timeout_seconds: int | None = None,
     progress_reporter: Callable[[str, int], None] | None = None,
     verification_commands: list[str] | None = None,
+    baseline_check: str | None = None,
     comparison_base_sha: str | None = None,
     comparison_paths: tuple[str, ...] = (),
 ) -> VerificationRunResult:
@@ -109,29 +112,14 @@ def run_project_verification(
         ),
         max_commands=command_limit,
     )
+    if baseline_check and (baseline_check != config.approval.bounded.baseline_check or baseline_check not in commands):
+        raise ValueError("批准的专项命令已漂移或缺失")
     run_id = _find_parent_run_id(output_dir)
     shell_kind = current_verification_shell_kind()
     results: list[dict[str, Any]] = []
     for index, configured_command in enumerate(commands, start=1):
-        verification_temp = None
-        if VERIFICATION_TEMP_PLACEHOLDER in configured_command:
-            verification_temp = create_verification_temp_dir(
-                repo_path,
-                run_id,
-                iteration,
-                index,
-            )
-        executed_command = render_verification_command(
-            configured_command,
-            shell_kind,
-        )
-        result = _run_command(
-            repo_path,
-            configured_command,
-            executed_command,
-            verification_temp,
-            index,
-            command_timeout,
+        result = run_verification_command(
+            repo_path, configured_command, index, command_timeout,
             RunnerExecutionContext(
                 execution_root=output_dir,
                 execution_dir=output_dir / "executions" / f"verification-{index:02d}",
@@ -143,6 +131,7 @@ def run_project_verification(
                 terminate_grace_seconds=0.25,
                 progress_reporter=progress_reporter,
             ),
+            targeted=configured_command == baseline_check,
         )
         results.append(result)
         if result["interruption_status"] is not None:
@@ -303,6 +292,18 @@ def _write_verification_config_failure(
     )
 
 
+def run_verification_command(
+    repo: Path, command: str, index: int, timeout: int, context: RunnerExecutionContext, *, targeted: bool,
+) -> dict[str, Any]:
+    temp = None
+    if VERIFICATION_TEMP_PLACEHOLDER in command:
+        temp = create_verification_temp_dir(repo, context.run_id, context.iteration, index)
+    result = _run_command(repo, command, render_verification_command(command), temp, index, timeout, context)
+    if targeted and not result["interruption_status"]:
+        result["checked_cases"] = checked_pytest_cases(command, temp, result["returncode"])
+    return result
+
+
 def _run_command(
     repo_path: Path,
     configured_command: str,
@@ -400,3 +401,59 @@ def _decode_process_output(output: str | bytes | None) -> str:
     if isinstance(output, bytes):
         return output.decode("utf-8", errors="replace")
     return output or ""
+
+
+def pytest_nodes(command: str) -> list[str]:
+    """试点只接受固定测试文件中的显式 pytest 节点，不展开表达式或目录。"""
+    prefix = "python -I -B -m pytest "
+    marker = "--junitxml=" + VERIFICATION_TEMP_PLACEHOLDER + "/cases.xml "
+    flags, sep, selection = command.removeprefix(prefix).partition(marker)
+    nodes = [item[1:-1] if item.startswith('"') and item.endswith('"') else item for item in selection.split()]
+    flags = flags.replace("-p no:cacheprovider ", "").replace("-o pythonpath=src ", "").replace("-o pythonpath=. ", "")
+    if (
+        not command.startswith(prefix) or not sep or not 1 <= len(nodes) <= 8
+        or len(set(nodes)) != len(nodes)
+        or set(flags.split()) - {"--rootdir=.", "--confcutdir=.", "-v", "-q",
+                                 "--tb=short", "--disable-warnings", "--color=no"}
+        or any(not re.fullmatch(r"(?:\w+/)*\w+\.py::\w+(?:\[[-\w]+\])?", node) for node in nodes)
+    ):
+        raise ValueError("专项须明确登记 pytest 节点和独占临时目录中的 cases.xml")
+    return nodes
+
+
+def checked_pytest_cases(command: str, directory: Path | None, code: int) -> dict[str, str]:
+    """仅记录测试框架报告的逐例终态，不把退出码或输出文本当作专项通过。"""
+    if directory is None or type(code) is not int or code not in (0, 1):
+        raise ValueError("专项未正常结束")
+    path = directory / "cases.xml"
+    try:
+        if path.resolve() != path.absolute() or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError("专项报告不可用")
+        with path.open("rb") as stream:
+            raw = stream.read(262145)
+        xml = raw.decode("utf-8")
+        if len(raw) > 262144 or "<!" in xml or "\x00" in xml:
+            raise ValueError("专项报告包含不支持的声明")
+        root = ElementTree.fromstring(xml)
+    except (ElementTree.ParseError, OSError) as exc:
+        raise ValueError("专项报告损坏") from exc
+    if root.tag != "testsuites" or [child.tag for child in root] != ["testsuite"]:
+        raise ValueError("专项报告根节点或测试套件无效")
+    suite = root[0]
+    outcomes = {}
+    nodes = pytest_nodes(command)
+    if len(nodes) != len(suite):
+        raise ValueError("专项用例未采集或数量不一致")
+    for node, case in zip(nodes, suite, strict=True):
+        file, name = node.split("::")
+        tags = [element.tag for element in case]
+        if (case.tag != "testcase" or "status" in case.attrib
+                or case.get("classname") != file[:-3].replace("/", ".") or case.get("name") != name
+                or tags not in ([], ["failure"])):
+            raise ValueError("专项用例身份不符、跳过或执行异常")
+        outcomes[node] = "failed" if tags else "passed"
+    failures = list(outcomes.values()).count("failed")
+    counts = dict(tests=len(outcomes), failures=failures, skipped=0, errors=0)
+    if code != int(bool(failures)) or any(suite.get(k) != str(v) for k, v in counts.items()):
+        raise ValueError("专项报告与进程终态冲突")
+    return outcomes

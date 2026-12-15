@@ -342,3 +342,60 @@ def _git(repo: Path, *args: str) -> str:
         encoding="utf-8",
     )
     return result.stdout.strip()
+
+
+def test_bounded_baseline_preserves_old_digest_and_requires_frozen_check(tmp_path: Path) -> None:
+    from vega.approval_policy_config import bounded_approval_policy_digest
+    from vega.project_config import load_project_config
+
+    repo = _repo(tmp_path / "repo")
+    old = bounded_approval_policy_digest(load_project_config(repo))
+    assert old == "6d2b25939390330d7f2b94e736900e4279b946aa7beab97961faf0caf9b10b7d"
+    config = repo / ".vega.yaml"
+    with config.open("a", encoding="utf-8") as out:
+        out.write("    baseline_check: python -m pytest missing.py\n")
+    assert bounded_approval_policy_digest(load_project_config(repo)) != old
+    _git(repo, "commit", "-am", "未登记专项")
+    runtime = SupervisorAgentRuntime(tmp_path)
+    run = runtime.start_change(repo, contract=_contract(), execution_plan=_execution_plan())
+    assert runtime.approve_bounded(run.run_dir.name).state.phase == "awaiting_approval"
+
+
+def test_green_baseline_is_not_reproduction_and_cannot_be_replayed(tmp_path: Path) -> None:
+    from vega.agent_environment_preparation import baseline_material, prepare_change_environment
+    from vega.agent_runtime_support import bound_repo, load_agent_bundle_with_context
+
+    repo = _repo(tmp_path / "repo")
+    command = ("python -I -B -m pytest --rootdir=. --confcutdir=. -p no:cacheprovider -o pythonpath=. "
+               "--junitxml={{vega_verification_temp}}/cases.xml tests/test_example.py::test_value")
+    (repo / "pytest.ini").write_text("[pytest]\n")
+    (repo / ".gitignore").write_text("/.tmp/vega-verification/\n")
+    config = repo / ".vega.yaml"
+    config.write_text(config.read_text().replace("python -m pytest -q", command)
+                      + f"    baseline_check: {command}\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "登记保持项")
+    contract, plan = _contract(), _execution_plan()
+    contract.required_verification = [command]
+    plan.work_items[0].verification = [command]
+    runtime = SupervisorAgentRuntime(tmp_path)
+    blocked = runtime.start_change(repo, contract=contract, execution_plan=plan)
+    assert runtime.approve_bounded(blocked.run_dir.name).state.phase == "awaiting_approval"
+    plan.work_items[0].likely_files = contract.authority_envelope.allowed_paths = ["src/example.py"]
+    run = runtime.start_change(repo, contract=contract, execution_plan=plan).run_dir
+    assert runtime.approve_bounded(run.name).state.phase == "ready"
+    assert prepare_change_environment(tmp_path, run.name) is None
+    _, state, _, _, context = load_agent_bundle_with_context(tmp_path, run.name)
+    assert "保持项或未复现" in baseline_material(run, state, context)
+    [execution] = run.glob("executions/environment-prepare/*/*/execution.json")
+    [result] = (run / "environment-preparations").glob("*.json")
+    for path in (execution, result, bound_repo(run) / ".vega.yaml"):
+        original = path.read_bytes()
+        path.unlink()
+        with pytest.raises(ValueError):
+            prepare_change_environment(tmp_path, run.name)
+        assert not path.exists()
+        path.write_bytes(original)
+    result.write_text("{}")
+    with pytest.raises(ValueError, match="禁止重放"):
+        prepare_change_environment(tmp_path, run.name)

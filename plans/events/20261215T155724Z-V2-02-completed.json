@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "event_id": "20261215T155724Z-V2-02-completed",
+  "plan_id": "vega-agent-evolution",
+  "item_id": "V2-02",
+  "transition": "completed",
+  "recorded_at": "2026-12-15T15:57:24Z",
+  "summary": "有界批准可显式选择专项，首次写入前记录基线，逐版重测并向返修反馈失败。模拟错误候选被拦并经返修通过。旧公开 pycodestyle #1072 在默认预算内完成真实写审和独立外测，试点仍默认关闭。pr-ci 为合并前必需检查，本事件不表示 CI 已通过。",
+  "evidence": {
+    "pull_requests": [],
+    "commits": [],
+    "checks": [
+      "affected-tests",
+      "real-task-acceptance",
+      "architecture-growth",
+      "repository-hygiene",
+      "plan-state",
+      "pr-ci"
+    ],
+    "artifacts": [
+      "docs/PRODUCT-CONTRACT.md",
+      "src/vega/agent_environment_preparation.py",
+      "src/vega/verification.py",
+      "src/vega/agent_change_fix_packet.py",
+      "tests/core/test_verification_summary.py",
+      "tests/supervisor/test_agent_approval_policy.py",
+      "tests/supervisor/test_agent_reviewer_timeout_retry.py"
+    ]
+  }
+}

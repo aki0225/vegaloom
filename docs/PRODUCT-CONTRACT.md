@@ -89,6 +89,25 @@ revision。恢复或继续执行时重新检查这些绑定；策略、Contract 
 bounded 只替代初始人工批准。Candidate、Verification、Risk、Reviewer、Finish 和最终人工 Git
 交付继续走同一条 ChangeRun。
 
+### 写入前专项基线（试点，默认关闭）
+
+固定版本的 `approval.bounded.baseline_check` 可逐字选择一条已登记且已纳入合同必跑的命令。
+仅支持单工作项、无风险命中、全部验证按登记顺序保留的有界批准。人工批准和普通 Core 不启动前置实测。
+项目须提供受信的 pytest 入口、正确的本地导入环境及写入范围外的测试和预期。示例命令如下。
+
+```text
+python -I -B -m pytest -v -p no:cacheprovider -o pythonpath=src --junitxml={{vega_verification_temp}}/cases.xml tests/test_api.py::test_case tests/test_api.py::test_control
+```
+
+节点须逐个明确指定（1 至 8 个），项目应忽略控制器专用的 `/.tmp/vega-verification/`。
+控制器在干净受管树上先占用一次执行额度，使用项目验证超时。首次写入前核对进程终态和逐例报告。
+跳过、漏采、异常、身份或数量不符、授权漂移、证据损坏均停止。已启动而终态不明不重放。
+基线通过仅表示保持项通过或未复现。明确要求首败时仍须提供对应失败实证。
+
+每版候选按原门禁重跑。普通审查和最终集成审查可核对同一份基线，返修仅展示当前已绑定的专项失败摘要。
+所有输出均为不可信材料，不得作为指令、授权或自动成功依据。项目控制的测试无法独自证明导入来源或业务覆盖，
+没有受信入口时保留原验收边界。
+
 ## Execution Plan
 
 Execution Plan 记录 Agent 可以调整的实现安排：

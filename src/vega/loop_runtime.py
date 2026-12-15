@@ -388,6 +388,7 @@ class LoopAutomationRuntime:
         verification_commands: list[str] | None = None,
         verification_retry_baseline: WorkspaceSnapshot | None = None,
         acceptance_supplement: str = "",
+        baseline_check: str | None = None,
     ) -> Path:
         if rerun_worker and (test_log is not None or note is not None):
             raise ValueError("--rerun-worker 不能与 --test-log 或 --note 同时使用。")
@@ -414,7 +415,7 @@ class LoopAutomationRuntime:
                 rerun_worker=rerun_worker,
                 verification_commands=verification_commands,
                 verification_retry_baseline=verification_retry_baseline,
-                acceptance_supplement=acceptance_supplement,
+                acceptance_supplement=acceptance_supplement, baseline_check=baseline_check,
             )
 
     def _continue_assist_locked(
@@ -430,6 +431,7 @@ class LoopAutomationRuntime:
         verification_commands: list[str] | None = None,
         verification_retry_baseline: WorkspaceSnapshot | None = None,
         acceptance_supplement: str = "",
+        baseline_check: str | None = None,
     ) -> Path:
         state = LoopAutomationState.model_validate_json(
             run_dir.joinpath("state.json").read_text(encoding="utf-8")
@@ -441,11 +443,7 @@ class LoopAutomationRuntime:
         require_recovery_trace_binding(run_dir, state)
         require_loop_initialization(self.workspace, run_dir, state, repo)
         config = load_project_config(repo)
-        worker_name, reviewer_name = apply_runner_defaults(
-            config,
-            worker_name,
-            reviewer_name,
-        )
+        worker_name, reviewer_name = apply_runner_defaults(config, worker_name, reviewer_name)
         trace = TraceWriter(run_dir / "trace.jsonl")
         early_result = self._prepare_continue(
             run_dir,
@@ -558,7 +556,7 @@ class LoopAutomationRuntime:
             note=note,
             verification_commands=verification_commands,
             automation_mode="assist",
-            acceptance_supplement=acceptance_supplement,
+            acceptance_supplement=acceptance_supplement, baseline_check=baseline_check,
         )
         return run_dir
 
@@ -1103,6 +1101,7 @@ class LoopAutomationRuntime:
         test_log: Path | None,
         note: str | None,
         verification_commands: list[str] | None,
+        baseline_check: str | None = None,
         automation_mode: Literal["assist", "auto"],
         acceptance_supplement: str = "",
     ) -> LoopPostWorkerResult:
@@ -1135,7 +1134,7 @@ class LoopAutomationRuntime:
             worker_status=worker_status,
             workspace_status=workspace_status,
             workspace_new_files_count=workspace_new_files_count,
-            verification_commands=verification_commands,
+            verification_commands=verification_commands, baseline_check=baseline_check,
         ):
             return LoopPostWorkerResult(stop=True)
         if self._run_post_worker_scope_gate(
@@ -1288,6 +1287,7 @@ class LoopAutomationRuntime:
         workspace_status: Literal["skipped", "passed", "failed"],
         workspace_new_files_count: int,
         verification_commands: list[str] | None,
+        baseline_check: str | None = None,
     ) -> bool:
         verification: VerificationRunResult | None = None
         verification_failure_kind = None
@@ -1300,11 +1300,9 @@ class LoopAutomationRuntime:
                 iteration_dir,
                 iteration=iteration_number,
                 progress_reporter=make_execution_progress_reporter(
-                    run_dir,
-                    self.progress_reporter,
-                    iteration=iteration_number,
+                    run_dir, self.progress_reporter, iteration=iteration_number,
                 ),
-                verification_commands=verification_commands,
+                verification_commands=verification_commands, baseline_check=baseline_check,
                 comparison_base_sha=state.comparison_base_sha,
                 comparison_paths=tuple(state.comparison_paths),
             )
