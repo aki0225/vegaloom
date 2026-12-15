@@ -191,6 +191,8 @@ def test_standalone_review_propagates_progress_reporter(tmp_path: Path) -> None:
         ("acceptance-supplement.json", "tamper", "acceptance_supplement_hash_mismatch"),
         ("acceptance-supplement.json", "host_tamper", "acceptance_supplement_hash_mismatch"),
         ("acceptance-supplement.json", "host_missing", "acceptance_supplement_invalid"),
+        *(("acceptance-supplement.json", f"host_{case}", "acceptance_supplement_invalid")
+          for case in ("absent", "object", "broken", "drift", "authority")),
     ],
 )
 def test_review_rejects_tampered_or_missing_consumed_artifacts(
@@ -226,7 +228,20 @@ def test_review_rejects_tampered_or_missing_consumed_artifacts(
         target.unlink()
     elif artifact_name == "acceptance-supplement.json":
         payload = json.loads(target.read_text(encoding="utf-8"))
-        payload["sources"] = "已替换的材料，不应正常消费"
+        if mutation == "host_absent":
+            del payload["host"]
+        elif mutation == "host_object":
+            payload["host"] = {}
+        elif mutation == "host_broken":
+            payload["host"] = '{"counterexample": true'
+        elif mutation in {"host_drift", "host_authority"}:
+            payload["host"] = json.dumps({
+                "authority": "untrusted_host_acceptance_statement" if mutation == "host_drift" else "other",
+                "candidate_sha": "a" * 40 if mutation == "host_drift" else head,
+                "counterexample": True,
+            })
+        else:
+            payload["sources"] = "已替换的材料，不应正常消费"
         target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     else:
         target.write_text("tampered\n", encoding="utf-8")
@@ -902,9 +917,20 @@ def test_review_freshness_rechecks_acceptance_after_review(tmp_path, mutation):
     repo = tmp_path / "repo"
     _init_changed_repo(repo)
     brief_run = _make_brief_run(tmp_path)
+    if mutation == "legacy":
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        artifact = brief_run / "acceptance-supplement.json"
+        artifact.write_text(json.dumps({
+            "candidate_sha": head, "authority": "untrusted_project_acceptance_snapshot",
+            "sources": json.dumps({"authority": "untrusted_host_acceptance_statement",
+                                   "candidate_sha": head, "counterexample": True}),
+        }), encoding="utf-8")
+        state = BriefState.model_validate_json((brief_run / "state.json").read_bytes())
+        state.artifacts.append(artifact.name)
+        state.save(brief_run / "state.json")
     reflect_run = ReflectRuntime(tmp_path).run(
         repo, source_run=brief_run.name,
-        acceptance_supplement="宿主辅助材料" if mutation != "legacy" else "",
+        acceptance_supplement="[实测] 入口输出符合预期" if mutation != "legacy" else "",
     )
     review_run = ReviewRuntime(tmp_path, runner=RecordingRunner()).run(repo, reflect_run.name)
     assert _read_json(review_run / "review-verdict.json")["verdict"] == "approve"

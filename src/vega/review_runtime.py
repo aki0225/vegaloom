@@ -35,10 +35,8 @@ from .prompt_metrics import (
 )
 from .progress import make_execution_progress_reporter
 from .redaction import redact_text, redact_value
-from .review_checks import review_checks_failed
-from .review_coverage import (
-    review_file_coverage_issues_for_verdict,
-)
+from .review_checks import enforce_host_counterexample, has_host_counterexample, review_checks_failed
+from .review_coverage import review_file_coverage_issues_for_verdict
 from .review_evidence import review_evidence_issues as _review_evidence_issues
 from .brief_runtime import read_acceptance_supplement
 from .review_eval import (
@@ -443,10 +441,8 @@ class ReviewRuntime:
             risk_gate_result,
             evidence_failures=required_review_failures,
         )
-        review_coverage_issues = review_file_coverage_issues_for_verdict(
-            inputs["changed_files"],
-            verdict,
-        )
+        verdict = enforce_host_counterexample(verdict, inputs["host_counterexample"])
+        review_coverage_issues = review_file_coverage_issues_for_verdict(inputs["changed_files"], verdict)
         run_dir.joinpath("review-verdict.json").write_text(
             _redacted_model_json(verdict),
             encoding="utf-8",
@@ -614,7 +610,9 @@ def collect_review_inputs(
         acceptance_supplement = read_acceptance_supplement(
             workspace, upstream_source_run, current_snapshot.head_sha, reflect_run=source_dir.name,
         )
+        host_counterexample = has_host_counterexample(acceptance_supplement)
     except (OSError, ValueError):
+        host_counterexample = False
         acceptance_supplement = ""
         source_brief_issues.append("acceptance_supplement_invalid")
     evidence_issues = [
@@ -723,6 +721,7 @@ def collect_review_inputs(
         "comparison_base_sha": comparison_base_sha,
         "comparison_paths": list(comparison_paths),
         "source_brief": source_brief,
+        "host_counterexample": host_counterexample,
         "acceptance_supplement": redact_text(acceptance_supplement),
         "reflection": reflection,
         "diff_summary": diff_summary,

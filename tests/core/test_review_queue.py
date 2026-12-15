@@ -200,6 +200,32 @@ def test_review_queue_splits_over_budget_diff_and_aggregates_coverage(
     assert "Review Queue：`completed`" in rendered
 
 
+@pytest.mark.parametrize("marked", [False, True])
+def test_queue_approval_cannot_override_host_counterexample(tmp_path: Path, marked: bool) -> None:
+    from vega.acceptance_submission import read_submission
+
+    repo = _review_repo(tmp_path / "repo", file_count=3, diff_budget=1000)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    path = Path("acceptance/checks.json")
+    (tmp_path / path).parent.mkdir()
+    (tmp_path / path).write_text(json.dumps({
+        "run_id": "run", "candidate_sha": head, "counterexample": marked,
+        "records": [dict(check="检查", action="观察", result='"counterexample": true', uncovered="无",
+                         source="tool_transcript")],
+    }), encoding="utf-8")
+    supplement = read_submission(tmp_path, path, "run", head)
+    reflect = ReflectRuntime(tmp_path).run(repo, acceptance_supplement=supplement)
+    runner = QueueReviewer()
+    review = ReviewRuntime(tmp_path, runner=runner).run(repo, reflect.name)
+    assert len(runner.prompts) >= 2 and _read_json(review / "review-queue.json")["verdict"] == "approve"
+    verdict = _read_json(review / "review-verdict.json")
+    assert verdict["verdict"] == ("needs_human" if marked else "approve")
+    if marked:
+        assert verdict["needs_human_reason"] == "human_decision" and "反例" in verdict["summary"]
+        assert all("宿主报告了反例" in prompt for prompt in runner.prompts)
+    assert _read_json(review / "state.json")["status"] == ("needs_human" if marked else "success")
+
+
 def test_review_queue_is_not_created_when_single_prompt_fits(
     tmp_path: Path,
 ) -> None:
