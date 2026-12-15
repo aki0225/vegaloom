@@ -15,6 +15,17 @@ from .risk_review_runtime import (
 )
 
 
+REVIEW_FINDING_RULES = (
+    "- 区分实际缺陷、必要验收缺口与可选建议。request_changes 需在 evidence 写明触发条件、实得与预期，"
+    "注明依据（批准要求、不变量、项目规则、安全风险或基线可用行为）。"
+    "可用可核查的静态推导，须与已有实测区分。"
+    "区分既有回归与新增行为，非目标和风险提示不能新增验收。\n"
+    "- 仅可选建议用 suggestion，minor 不等于可选。证据不足返回 needs_human。"
+    "needs_human_reason 仅在纯缺必要验收证据且无需授权或风险裁决时填 acceptance_missing，"
+    "其他或混合原因填 human_decision。历史缺字段不算。approve/request_changes 填 null。"
+)
+
+
 def render_review_pack(inputs: dict[str, Any]) -> str:
     risk_gate = inputs.get("risk_gate")
     queue_context = inputs.get("review_queue")
@@ -171,13 +182,10 @@ def render_review_prompt(inputs: dict[str, Any], *, timeout_seconds: int | None 
             "缓存的命令，也不要修改、提交、推送、发布、删除或执行破坏性操作。",
             "- 核对已批准行为、回归、必要证据、项目规则和风险。"
             "审查包足够时直接裁决，只读补查影响结论的缺口。",
-            "- 在 finding 的 title/evidence 中区分实际缺陷、必要验收缺口与可选建议；"
-            "仅可选建议使用 suggestion，minor 不等于可选。证据不足则返回 needs_human。",
+            REVIEW_FINDING_RULES,
             coverage_rule,
             "- change_impacts 可选说明功能影响（模型意见，不替代门禁）；"
             "locations 仅引用 Candidate 中真实文件及正行号。不确定位置或未提供说明时用空列表。",
-            "- needs_human_reason：只有纯缺必要验收证据且无需授权或风险裁决才填 acceptance_missing。"
-            "其他或混合原因填 human_decision。历史缺字段不算。approve/request_changes 填 null。",
             *render_required_review_prompt_rules(required_reviews),
             "- 最终只能输出一个 JSON 对象，不要包 Markdown 代码块。",
             "",

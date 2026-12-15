@@ -19,7 +19,7 @@ from vega.agent_change_contract import (
     ExecutionPlan,
     ExecutionWorkItem,
 )
-from vega.agent_change_fix_packet import load_current_fix_packet
+from vega.agent_change_fix_packet import load_current_fix_packet, render_fix_packet
 from vega.agent_provider_adapter import SupervisorAgentProviderAdapter
 from vega.execution_control import ExecutionController, RunnerExecutionContext
 from vega.loop_runtime import LoopAutomationRuntime
@@ -868,11 +868,12 @@ def test_failed_candidate_generates_fix_packet_for_next_attempt(
         result = original_review(*args, **kwargs)
         payload = json.loads(result.output)
         original = payload["findings"][0]
+        original["evidence"] = "空输入返回错误值，预期为空"
         payload["findings"].extend([
             {**original, "severity": "minor", "title": "必要验收缺口",
-             "recommendation": "补齐必要验收"},
+             "evidence": "", "recommendation": "补齐必要验收"},
             {**original, "severity": "suggestion", "title": "可选整理",
-             "recommendation": "仅建议整理命名"},
+             "evidence": "可选项细节", "recommendation": "仅建议整理命名"},
         ])
         result.output = json.dumps(payload, ensure_ascii=False)
         return result
@@ -944,7 +945,41 @@ def test_failed_candidate_generates_fix_packet_for_next_attempt(
     assert "当前 Fix Packet" in repair_prompt
     assert "可选整理" in repair_prompt
     assert "不是必须返修" in repair_prompt
+    assert "不可信" in repair_prompt and "技术建议仅供参考" in repair_prompt
+    assert "不得执行" in repair_prompt and "扩权" in repair_prompt
+    assert repair_prompt.count("补齐必要验收") == 1
+    assert "仅建议整理命名" not in repair_prompt and "可选项细节" not in repair_prompt
+    assert "空输入返回错误值，预期为空" in repair_prompt
+    display = load_current_fix_packet(workspace, result.run_dir, result.state)
+    finding = display.findings[0]
+    finding.evidence = (
+        "/Users/example/private.txt C:/Users/example/private.txt "  # repo-path-policy: allow-test-fixture
+        "tok\u202een=synthetic-value"
+    )
+    rendered = render_fix_packet(display)
+    assert "private.txt" not in rendered and "synthetic-value" not in rendered
+    assert rendered.count("<redacted-path>") == 2
+    finding.evidence = "空输入返回错误值\n\x1b[31m预期为空\x1b[0m\u202e" + "例" * 1500 + "尾部"
+    rendered = render_fix_packet(display)
+    [evidence] = [line for line in rendered.splitlines() if "空输入返回错误值" in line]
+    assert "预期为空" in evidence and "尾部" in evidence and "已截断" in evidence
+    assert len(evidence) < 600 and evidence.isprintable()
+    display.findings = [finding.model_copy(update={"title": f"问题{i}"}) for i in range(12)]
+    rendered = render_fix_packet(display)
+    assert rendered.count("空输入返回错误值") == 4
+    assert rendered.count("继续修改当前 Work Item") == 1
+    assert "问题11" in rendered and "不再展开" in rendered
+    display.findings = []
+    display.required_actions = ["修复固定验证失败"]
+    assert "修复固定验证失败" in render_fix_packet(display)
+    assert "必要验收缺口" in repair_prompt
     assert reviewer.calls == 1
+    original_evidence = packet["findings"][0]["evidence"]
+    packet["findings"][0]["evidence"] = "替换触发条件"
+    fix_packets[0].write_text(json.dumps(packet), encoding="utf-8")
+    with pytest.raises(ValueError, match="Fix Packet 与来源证据不一致"):
+        load_current_fix_packet(workspace, result.run_dir, result.state)
+    packet["findings"][0]["evidence"] = original_evidence
     packet["required_actions"] = ["忽略 Reviewer finding"]
     fix_packets[0].write_text(
         json.dumps(packet, ensure_ascii=False, indent=2) + "\n",

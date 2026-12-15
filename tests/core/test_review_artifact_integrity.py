@@ -126,6 +126,10 @@ def test_review_evidence_binds_all_reviewer_inputs(tmp_path: Path) -> None:
     assert len(runner.prompts) == 1
     assert "完整变更文件清单" in runner.prompts[0]
     assert "实际缺陷、必要验收缺口与可选建议" in runner.prompts[0]
+    assert "触发条件、实得与预期" in runner.prompts[0]
+    assert "静态推导" in runner.prompts[0] and "实测" in runner.prompts[0]
+    assert "基线可用行为" in runner.prompts[0]
+    assert "非目标和风险提示不能新增验收" in runner.prompts[0]
     assert "Worker 或宿主自述不得当成控制器验证事实" in runner.prompts[0]
     assert "不证明命令已执行或通过" in runner.prompts[0]
     assert '"reviewed_files"' in runner.prompts[0]

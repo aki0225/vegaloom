@@ -159,6 +159,7 @@ def test_review_queue_splits_over_budget_diff_and_aggregates_coverage(
     assert len(reviewer.prompts) >= 2
     assert reviewer.timeouts == [137] * len(reviewer.prompts)
     assert all("本次审查时限 137 秒" in prompt for prompt in reviewer.prompts)
+    assert all("触发条件、实得与预期" in prompt for prompt in reviewer.prompts)
     assert all("worker 的完整聊天记录" in prompt for prompt in reviewer.prompts)
     assert len(
         {

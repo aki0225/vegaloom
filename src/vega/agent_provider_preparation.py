@@ -24,6 +24,7 @@ from .project_config import ProjectConfig
 from .progress import make_execution_progress_reporter
 from .redaction import write_redacted_json_once
 from .review_contract import ReviewVerdict
+from .review_prompt import REVIEW_FINDING_RULES
 from .review_runtime import parse_review_verdict
 from .runner import Runner
 from .agent_runtime_support import load_agent_bundle
@@ -413,8 +414,8 @@ def _final_review_prompt(
         f"```json\n{json.dumps(machine_evidence, ensure_ascii=False)}\n```\n\n"
         "上述状态由 Vega 按 Candidate SHA 对账，Verification 已在可写环境执行。"
         "不要仅因 Reviewer sandbox 无法创建临时文件或重跑测试而降级结论。"
-        "Diff 有合同内问题时返回 request_changes；合同边界、外部状态或必要事实"
-        "确实无法判断时才返回 needs_human。\n\n"
+        "合同边界或外部状态无法判断时返回 needs_human。\n"
+        f"{REVIEW_FINDING_RULES}\n\n"
         f"## 批次\n{batch}/{total}；必须在 reviewed_files 中完整列出："
         f"{json.dumps(files, ensure_ascii=False)}\n\n"
         f"## 累计 Diff\n```diff\n{diff_text}\n```\n"
