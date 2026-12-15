@@ -66,6 +66,7 @@ def test_acceptance_rejects_failed_verification_before_workspace_capture(tmp_pat
 class _Worker:
     def __init__(self, second_target: str = "src/one.py") -> None:
         self.second_target = second_target
+        self.prompts: list[str] = []
         self.calls = 0
 
     def run(
@@ -77,7 +78,7 @@ class _Worker:
         timeout_seconds: int,
         execution_context: RunnerExecutionContext | None = None,
     ) -> RunnerResult:
-        del prompt
+        self.prompts.append(prompt)
         assert sandbox == "workspace-write"
         assert execution_context is not None
         controller = ExecutionController(execution_context)
@@ -1069,3 +1070,61 @@ def test_counterexample_requires_boolean_and_independent_sources():
     with pytest.raises(ValidationError):
         AcceptanceSubmission(**payload, counterexample=True)
     assert not AcceptanceSubmission(**payload, counterexample=False).counterexample
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_bounded_baseline_follows_repair_and_read_only_reviews(tmp_path: Path, missing: bool) -> None:
+    repo = _repo(tmp_path / "repo")
+    command = ("python -I -B -m pytest --rootdir=. --confcutdir=. -p no:cacheprovider -o pythonpath=. "
+               "--tb=short --junitxml={{vega_verification_temp}}/cases.xml test_goal.py::test_goal")
+    (repo / "test_goal.py").write_text(
+        "from src.one import value\ndef test_goal():\n"
+        "    assert value == 2, f'expected=2 actual={value} token=synthetic-secret'\n", encoding="utf-8",
+    )
+    (repo / ".gitignore").write_text("/.tmp/vega-verification/\n__pycache__/\n")
+    config = repo / ".vega.yaml"
+    config.write_text(config.read_text().replace("python -m compileall -q src", command) + (
+        "approval:\n  bounded:\n    enabled: true\n    policy_id: trial\n    allowed_paths: [src/**]\n"
+        "    max_changed_files: 1\n    max_work_items: 1\n    max_repair_rounds: 3\n"
+        f"    max_auto_replans: 1\n    baseline_check: {command}\n"
+    ), encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "登记专项测试")
+    runtime = SupervisorAgentRuntime(tmp_path)
+    contract = ChangeContract(
+        task_id="value", goal="返回 2", acceptance=["value 为 2"], required_verification=[command],
+        authority_envelope=ChangeAuthorityEnvelope(allowed_paths=["src/one.py"], max_changed_files=1),
+    )
+    plan = ExecutionPlan(task_id="value", contract_revision=1, work_items=[
+        ExecutionWorkItem(work_item_id="WI-01", objective="返回 2", likely_files=["src/one.py"]),
+    ])
+    run = runtime.start_change(repo, contract=contract, execution_plan=plan).run_dir
+    runtime.approve_bounded(run.name)
+    reviewer = _Reviewer(["success", "acceptance_missing", "success"] if missing else ["success"])
+    loop = LoopAutomationRuntime(tmp_path, reviewer_runner=reviewer)
+    worker = _Worker()
+    result = SupervisorAgentProviderAdapter(
+        tmp_path, worker_runner=worker, loop_runtime=loop,
+    ).run(run.name, timeout_seconds=60)
+    if missing:
+        from vega.agent_persistence import save_agent_state
+        from vega.agent_verification_retry import SupervisorAgentVerificationRetry
+
+        assert result.state.phase == "needs_human" and result.state.baseline_sha256
+        save_agent_state(run / "agent-state.json", result.state.model_copy(update={"baseline_sha256": None}))
+        payload = {"run_id": run.name, "candidate_sha": result.state.active_candidate_sha,
+                   "records": [{"check": "数值", "action": "独立调用", "result": "返回 2",
+                                "uncovered": "无", "source": "host_observation"}]}
+        (tmp_path / "host").mkdir()
+        (tmp_path / "host/checks.json").write_text(json.dumps(payload), encoding="utf-8")
+        retry = SupervisorAgentVerificationRetry(tmp_path, loop_runtime=loop)
+        with pytest.raises(ValueError, match="基线"):
+            retry.run(run.name, retry_reason="acceptance_supplement", acceptance_file=Path("host/checks.json"))
+        assert reviewer.calls == 2
+        return
+    assert result.state.terminal_status == "ready_to_commit"
+    assert worker.calls == 2 and "expected=2 actual=1" in worker.prompts[1]
+    assert "synthetic-secret" not in worker.prompts[1]
+    assert len(reviewer.prompts) == 3 and "最终集成审查" in reviewer.prompts[-1]
+    assert all("控制器写入前专项基线" in text and "expected=2 actual=0" in text for text in reviewer.prompts)
+    assert len(list(run.glob("executions/environment-prepare/*/*/execution.json"))) == 1

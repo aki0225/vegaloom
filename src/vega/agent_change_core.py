@@ -26,6 +26,7 @@ class CoreChild:
     child_dir: Path
     repo: Path
     finish_runtime: FinishRuntime
+    baseline_check: str | None = None
 
     def verify(
         self,
@@ -44,6 +45,7 @@ class CoreChild:
             reviewer_name=reviewer_name,
             verify=True,
             verification_commands=list(commands),
+            **({"baseline_check": self.baseline_check} if self.baseline_check else {}),
             verification_retry_baseline=retry_baseline,
             **({"acceptance_supplement": acceptance_supplement} if acceptance_supplement else {}),
         )
@@ -75,6 +77,7 @@ def initialize_change_core_child(
     comparison_base_sha: str,
     comparison_paths: tuple[str, ...],
     acceptance_supplement: str = "",
+    baseline: str = "",
 ) -> Path:
     """在 Candidate Commit 已冻结后初始化预留的 assist Core child。"""
 
@@ -117,7 +120,7 @@ def initialize_change_core_child(
             resolved_base,
             normalized_paths,
         )
-        if acceptance_supplement:
+        if acceptance_supplement or baseline:
             state = LoopAutomationState.model_validate_json((run_dir / "state.json").read_text(encoding="utf-8"))
             if not state.brief_run:
                 raise ValueError("验收补充缺少已编译 Brief 绑定")
@@ -126,6 +129,7 @@ def initialize_change_core_child(
                 "authority": "untrusted_project_acceptance_snapshot",
                 "candidate_sha": initial_head_sha,
                 "sources": acceptance_supplement,
+                **({"controller_baseline": baseline} if baseline else {}),
             })
             brief_state = BriefState.model_validate_json((brief_dir / "state.json").read_text(encoding="utf-8"))
             brief_state.artifacts.append(ACCEPTANCE_SUPPLEMENT_ARTIFACT)

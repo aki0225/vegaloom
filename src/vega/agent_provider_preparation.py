@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .review_checks import independent_records
+from .agent_environment_preparation import baseline_material
 from .agent_change_run import load_change_run_context
 from .agent_change_control import (
     aggregate_final_review_verdict,
@@ -157,6 +158,7 @@ def review_final_candidate(
         )
     try:
         acceptance = _integration_acceptance(acceptance_supplement, run_dir.name, candidate_sha)
+        acceptance += baseline_material(run_dir, current_state, context)
         batches = _final_review_batches(
             context.worktree.worktree_path,
             context.worktree.base_sha,

@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from .acceptance_submission import review_material
 from .agent_change_control import candidate_outcome
+from .agent_environment_preparation import candidate_check
 from .agent_change_core import CoreChild
 from .agent_worker_evidence import (
     ExecutedWorkerAttempt,
@@ -183,7 +184,8 @@ class _AttemptReconciler:
         assert self.claim is not None
         child_dir = self.executed.child_dir
         try:
-            child = CoreChild(child_dir, self.prepared.repo, self.pipeline.finish_runtime)
+            check = candidate_check(self.prepared.run_dir, self.prepared.state, child_dir)
+            child = CoreChild(child_dir, self.prepared.repo, self.pipeline.finish_runtime, check)
             self.child_state = child.verify(
                 self.pipeline.loop_runtime,
                 worker_name=self.prepared.worker_name,

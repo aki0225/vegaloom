@@ -147,6 +147,8 @@ def _trace_commit_exists(
 
 def _save_envelope(path: Path, kind: str, model: BaseModel) -> None:
     data = redact_value(model.model_dump(mode="json"))
+    if isinstance(model, AgentState) and model.baseline_sha256 is None:
+        data.pop("baseline_sha256", None)
     envelope = {
         "kind": kind,
         "data": data,

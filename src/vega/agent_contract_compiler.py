@@ -34,6 +34,7 @@ class CompiledPlanningContract:
     contract: ChangeContract
     execution_plan: ExecutionPlan
     risk_hits: tuple[tuple[str, str, tuple[str, ...]], ...]
+    baseline_notice: str = ""
 
 
 def compile_planning_proposal(
@@ -92,6 +93,11 @@ def compile_planning_proposal(
         contract=contract,
         execution_plan=execution_plan,
         risk_hits=risk_hits,
+        baseline_notice=(
+            f"- 仅有界批准后首次写入前执行一次基线，限 {config.verification.timeout_seconds} 秒："
+            f"`{config.approval.bounded.baseline_check}`"
+            if config.approval.bounded.baseline_check else ""
+        ),
     )
 
 
@@ -168,6 +174,7 @@ def render_plan_card(
         "## 合同验证",
         "",
         *[f"- `{command}`" for command in contract.required_verification],
+        *([compiled.baseline_notice] if compiled.baseline_notice else []),
         "",
         "## 控制器环境准备（每个批准版本最多一次）",
         "",

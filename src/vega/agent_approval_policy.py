@@ -9,6 +9,7 @@ from .agent_change_contract import (
     ExecutionPlan,
     unregistered_verification_commands,
     verification_budget_overruns,
+    work_item_verification_commands,
 )
 from .project_config import (
     ProjectConfig,
@@ -67,7 +68,7 @@ def evaluate_bounded_approval(
         )
     reasons.extend(_contract_reasons(contract, execution_plan))
     reasons.extend(_risk_reasons(repo, contract_files, config))
-    reasons.extend(_verification_reasons(contract, execution_plan, config))
+    reasons.extend(_verification_reasons(repo, contract, execution_plan, config))
     reasons.extend(_budget_reasons(contract, execution_plan, config))
 
     policy_digest = (
@@ -164,8 +165,8 @@ def validate_bounded_approval_freshness(
     repo: Path,
     contract: ChangeContract,
     execution_plan: ExecutionPlan,
-) -> None:
-    """每次恢复可执行上下文时重新验证 bounded 策略。"""
+) -> str | None:
+    """每次恢复可执行上下文时重新验证 bounded 策略，返回本次已批准的专项。"""
 
     if contract.approval_source != "bounded":
         return
@@ -196,6 +197,7 @@ def validate_bounded_approval_freshness(
                 else "策略或 Contract 摘要与批准记录不一致"
             )
         )
+    return config.approval.bounded.baseline_check
 
 
 def _scope_reasons(
@@ -285,6 +287,7 @@ def _risk_reasons(
 
 
 def _verification_reasons(
+    repo: Path,
     contract: ChangeContract,
     execution_plan: ExecutionPlan,
     config: ProjectConfig,
@@ -301,9 +304,37 @@ def _verification_reasons(
     additional = execution_plan.additional_checks
     unknown = unregistered_verification_commands(items, required, additional, registered)
     reasons = ["存在未登记验证命令：" + "；".join(unknown)] if unknown else []
+    if check := config.approval.bounded.baseline_check:
+        from .verification import pytest_nodes
+
+        ordered = list(dict.fromkeys(config.verification.commands))
+        effective = work_item_verification_commands(items[0], required, additional, is_final=True)
+        if len(items) != 1 or check not in required or effective != ordered:
+            reasons.append("专项基线只支持单工作项，须批准专项并按登记顺序保留全部验证")
+        try:
+            paths = {node.split("::")[0] for node in pytest_nodes(check)}
+            if not _trusted_test_files(repo, paths, contract.authority_envelope.allowed_paths):
+                reasons.append("专项测试须为写入范围外的已跟踪普通文件")
+        except (ValueError, OSError, RuntimeError):
+            reasons.append("专项需要可核验的固定 pytest 入口和用例")
     for item_id, _ in verification_budget_overruns(items, required, additional, config.verification.max_commands):
         reasons.append(f"{item_id} 的验证命令超过项目 max_commands")
     return reasons
+
+
+def _trusted_test_files(repo: Path, paths: set[str], writable: list[str]) -> bool:
+    from .git_read import run_git_text
+
+    tracked = run_git_text(repo, ["git", "ls-files", "-z", "--", *sorted(paths)])
+    if set(tracked.rstrip("\0").split("\0")) != paths:
+        return False
+    for path in paths:
+        entry = repo / path
+        if not entry.is_file() or entry.resolve() != entry.absolute() or entry.stat().st_nlink != 1:
+            return False
+        if any(path.casefold() == candidate.casefold() for candidate in writable):
+            return False
+    return True
 
 
 def _budget_reasons(
