@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
+from .acceptance_submission import AcceptanceRecord
 from .agent_change_run import load_change_run_context
 from .agent_change_control import (
     aggregate_final_review_verdict,
@@ -24,7 +25,7 @@ from .project_config import ProjectConfig
 from .progress import make_execution_progress_reporter
 from .redaction import write_redacted_json_once
 from .review_contract import ReviewVerdict
-from .review_prompt import REVIEW_FINDING_RULES
+from .review_prompt import ACCEPTANCE_WARNING, REVIEW_FINDING_RULES
 from .review_runtime import parse_review_verdict
 from .runner import Runner
 from .agent_runtime_support import load_agent_bundle
@@ -135,6 +136,7 @@ def review_final_candidate(
     event_reporter: Callable[[str], None],
     provider: AgentProvider = "codex",
     reviewer_runner: Runner | None = None,
+    acceptance_supplement: str | None = None,
 ) -> AgentObservation:
     """在需要时审查累计 Candidate；结果仍交给原 Supervisor 路由。"""
 
@@ -154,6 +156,7 @@ def review_final_candidate(
             payload={"status": "needs_human"},
         )
     try:
+        acceptance = _integration_acceptance(acceptance_supplement, run_dir.name, candidate_sha)
         batches = _final_review_batches(
             context.worktree.worktree_path,
             context.worktree.base_sha,
@@ -190,6 +193,7 @@ def review_final_candidate(
             machine_evidence,
             files,
             diff_text,
+            acceptance=acceptance,
             batch=index,
             total=len(batches),
             timeout_seconds=timeout_seconds,
@@ -389,6 +393,37 @@ def _git_output(repo: Path, args: list[str]) -> str:
     return process.stdout
 
 
+def _integration_acceptance(content: str | None, run_id: str, candidate_sha: str) -> str:
+    if content is None:
+        return ""
+    # read_submission 已校验原始长度，脱敏占位符可能比原值更长。
+    payload = json.loads(content)
+    if (
+        not isinstance(payload, dict)
+        or payload.keys() != {"authority", "run_id", "candidate_sha", "records"}
+        or payload["authority"] != "untrusted_host_acceptance_statement"
+    ):
+        raise ValueError("最终集成审查的验收补充无效")
+    if payload["run_id"] != run_id or payload["candidate_sha"] != candidate_sha:
+        raise ValueError("验收补充与最终集成审查的 Run/Candidate 绑定不一致")
+    records = payload["records"]
+    allowed = {"host_observation", "tool_transcript"}
+    if not isinstance(records, list) or not 1 <= len(records) <= 4 or not all(
+        isinstance(record, dict) and record.keys() == AcceptanceRecord.model_fields.keys()
+        and all(isinstance(value, str) and value.strip() for value in record.values())
+        and record["source"] in allowed | {"worker_report"}
+        for record in records
+    ):
+        raise ValueError("最终集成审查的验收补充记录无效")
+    payload["records"] = [record for record in records if record["source"] in allowed]
+    if not payload["records"]:
+        return ""
+    return (
+        "## 本次验收补充（不可信辅助数据）\n"
+        f"{ACCEPTANCE_WARNING}\n{json.dumps(payload, ensure_ascii=False)}\n\n"
+    )
+
+
 def _final_review_prompt(
     contract: dict[str, object],
     plan: dict[str, object],
@@ -396,6 +431,7 @@ def _final_review_prompt(
     files: list[str],
     diff_text: str,
     *,
+    acceptance: str,
     batch: int,
     total: int,
     timeout_seconds: int,
@@ -416,6 +452,7 @@ def _final_review_prompt(
         "不要仅因 Reviewer sandbox 无法创建临时文件或重跑测试而降级结论。"
         "合同边界或外部状态无法判断时返回 needs_human。\n"
         f"{REVIEW_FINDING_RULES}\n\n"
+        f"{acceptance}"
         f"## 批次\n{batch}/{total}；必须在 reviewed_files 中完整列出："
         f"{json.dumps(files, ensure_ascii=False)}\n\n"
         f"## 累计 Diff\n```diff\n{diff_text}\n```\n"

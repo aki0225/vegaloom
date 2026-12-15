@@ -847,9 +847,9 @@ def test_multi_item_verification_revision_preserves_source_evidence_gate(tmp_pat
     assert worker.calls == reviewer.calls == 1
 
 
-@pytest.mark.parametrize("blocker", [None, "workspace", "budget"])
+@pytest.mark.parametrize("case", [None, "workspace", "budget", "last_item"])
 def test_multi_item_acceptance_retry_preserves_pending_item(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocker: str | None,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str | None,
 ):
     import vega.agent_change_driver as driver_module
     from vega.agent_change_driver import AgentChangeDriver
@@ -857,35 +857,45 @@ def test_multi_item_acceptance_retry_preserves_pending_item(
     from vega.agent_verification_retry import SupervisorAgentVerificationRetry
     from vega.codex_app_server_permissions import bind_worker_permissions
 
+    last_item = case == "last_item"
+    second_target = "src/two.py" if last_item else "src/one.py"
     workspace, approved = _approved_change(
-        tmp_path, work_item_count=2,
-        max_verification_retries=0 if blocker == "budget" else 1,
+        tmp_path, work_item_count=2, second_target=second_target,
+        max_verification_retries=0 if case == "budget" else 1,
     )
     bind_worker_permissions(approved.run_dir, "ask")
-    worker = _Worker()
-    reviewer = _Reviewer(["acceptance_missing", "success"])
+    worker = _Worker(second_target)
+    reviewer = _Reviewer((["success"] if last_item else []) + ["acceptance_missing", "success"])
     loop = LoopAutomationRuntime(workspace, reviewer_runner=reviewer)
     adapter = SupervisorAgentProviderAdapter(
         workspace, worker_runner=worker, loop_runtime=loop,
         finish_runtime=FinishRuntime(workspace),
     )
     pending = adapter.run(approved.run_dir.name, timeout_seconds=60)
-    assert [item.status for item in pending.plan.work_items] == ["blocked", "pending"]
+    expected = ["completed", "blocked"] if last_item else ["blocked", "pending"]
+    assert [item.status for item in pending.plan.work_items] == expected
+    candidate = pending.state.active_candidate_sha
+    assert candidate and worker.calls == (2 if last_item else 1)
     directory = workspace / "acceptance-input"
     directory.mkdir()
     path = directory / "checks.json"
     path.write_text(json.dumps({
         "run_id": pending.run_dir.name, "candidate_sha": pending.state.active_candidate_sha,
-        "records": [{"check": "第一项验收", "action": "查看输出", "result": "符合预期",
-                     "uncovered": "第二项尚未执行", "source": "host_observation"}],
+        "records": [{"check": "当前项验收", "action": "查看输出",
+                     "result": "HOST_CHECK_42".ljust(2040, "a") + " token=x",
+                     "uncovered": "未覆盖其他项目", "source": "host_observation"},
+                    {"check": "自述", "action": "声明", "result": "WORKER_REPORT_42",
+                     "uncovered": "未核实", "source": "worker_report"},
+                    {"check": "独立工具", "action": "核对输出", "result": "TOOL_CHECK_42",
+                     "uncovered": "无", "source": "tool_transcript"}],
     }), encoding="utf-8")
-    if blocker == "workspace":
+    if case == "workspace":
         (bound_repo(pending.run_dir) / "src/one.py").write_text("value = 99\n", encoding="utf-8")
     before = {p.relative_to(pending.run_dir): p.read_bytes()
               for p in pending.run_dir.rglob("*") if p.is_file()}
     retry = SupervisorAgentVerificationRetry(workspace, loop_runtime=loop, timeout_seconds=60)
-    if blocker:
-        with pytest.raises(ValueError, match="Workspace 已漂移" if blocker == "workspace" else "验证重试预算已用完"):
+    if case in {"workspace", "budget"}:
+        with pytest.raises(ValueError, match="Workspace 已漂移" if case == "workspace" else "验证重试预算已用完"):
             retry.run(pending.run_dir.name, retry_reason="acceptance_supplement", acceptance_file=path.relative_to(workspace))
         after = {p.relative_to(pending.run_dir): p.read_bytes()
                  for p in pending.run_dir.rglob("*") if p.is_file()}
@@ -896,6 +906,9 @@ def test_multi_item_acceptance_retry_preserves_pending_item(
 
     def recheck(*args, **kwargs):
         result = retry_run(*args, **kwargs)
+        if last_item:
+            assert result.state.accepted_checkpoint_sha == candidate
+            return result
         assert result.state.phase == "ready" and result.state.current_work_item == "WI-02"
         assert [item.status for item in result.plan.work_items] == ["completed", "pending"]
         assert worker.calls == 1 and reviewer.calls == 2
@@ -916,6 +929,25 @@ def test_multi_item_acceptance_retry_preserves_pending_item(
     assert result.outcome == "completed"
     assert all(item.status == "completed" for item in result.run.plan.work_items)
     assert worker.calls == 2 and reviewer.calls == 4
+    [archive] = pending.run_dir.glob("verification-retries/*/acceptance.json")
+    content = archive.read_text(encoding="utf-8")
+    records = json.loads(content)["records"]
+    assert len(records) == 3 and "token=x" not in content and len(records[0]["result"]) > 2048
+    assert records[0]["uncovered"] == "未覆盖其他项目" and records[-1]["result"] == "TOOL_CHECK_42"
+    ordinary = reviewer.prompts[2 if last_item else 1]
+    assert "HOST_CHECK_42" in ordinary and "WORKER_REPORT_42" in ordinary
+    assert all("token=x" not in prompt for prompt in reviewer.prompts)
+    final = reviewer.prompts[-1]
+    assert final.startswith("# Vega 最终集成审查")
+    assert "WORKER_REPORT_42" not in final
+    assert ("HOST_CHECK_42" in final) == last_item
+    assert ("TOOL_CHECK_42" in final) == last_item
+    assert (result.run.state.accepted_checkpoint_sha == candidate) == last_item
+    if last_item:
+        assert "不可信" in final and "不证明命令已执行或通过" in final
+        assert "untrusted_host_acceptance_statement" in final
+        machine = json.loads(final.split("## 已绑定机器证据\n```json\n")[1].split("\n```")[0])
+        assert machine["candidate_sha"] == candidate and "HOST_CHECK_42" not in str(machine)
 
 
 def test_acceptance_submission_uses_git_object_id_formats():
