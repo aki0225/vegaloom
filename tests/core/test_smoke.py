@@ -1812,6 +1812,7 @@ def test_adapters_init_codex_writes_vega_skills(tmp_path, monkeypatch) -> None:
     assert "--acceptance-file acceptance/checks.json" in agent_skill_text
     assert "review.acceptance_missing" in agent_skill_text and "review.supplement" in agent_skill_text
     assert "主动独立补验" in agent_skill_text
+    assert "counterexample" in agent_skill_text and "相邻对照" in agent_skill_text
     assert "完整已批准合同" in agent_skill_text and "实际导入" in agent_skill_text
     assert "逐项核对全部必要缺口和已知返修场景" in agent_skill_text
     assert "不能拆命令规避权限" in agent_skill_text

@@ -711,7 +711,7 @@ def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
     assert worker.calls == reviewer.calls == 1
 
 
-@pytest.mark.parametrize("case", ["accepted", "legacy", "candidate_drift", "policy_drift", "bad", "write_error"])
+@pytest.mark.parametrize("case", ["accepted", "counterexample", "repair", "legacy", "candidate_drift", "policy_drift", "bad", "write_error"])
 def test_acceptance_submission_rechecks_candidate_without_worker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str,
 ) -> None:
@@ -742,6 +742,9 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
                      "result": "HOST_ACCEPTANCE_SENTINEL：观察到帮助文本", "uncovered": "未覆盖网络",
                      "source": "host_observation"}],
     }
+    if case in {"counterexample", "repair"}:
+        payload["counterexample"] = True
+        payload["records"][0]["result"] = "预期帮助文本，实得空白 token=x"
     path.write_text(json.dumps(payload), encoding="utf-8")
     if case == "bad":
         path.write_text('{"records":[]}', encoding="utf-8")
@@ -766,6 +769,35 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
         assert blocked.exit_code == 2 and blocked.reason_code == "workflow.needs_human"
         assert blocked.as_payload().keys().isdisjoint({"candidate_sha", "facts"})
         assert "review.supplement" not in blocked.safe_actions
+    if case == "repair":
+        reviewer.outcomes[1] = "request_changes"
+        reviewer.findings = [dict(severity="major", title="缺少帮助文本", evidence="预期帮助文本，实得空白")]
+        routed = retry.run(pending.run_dir.name, retry_reason="acceptance_supplement",
+                           acceptance_file=path.relative_to(workspace))
+        assert routed.state.phase == "ready" and "repair" in routed.state.allowed_actions
+        [packet] = pending.run_dir.glob("fix-packets/*.json")
+        assert json.loads(packet.read_bytes())["findings"][0]["evidence"] == reviewer.findings[0]["evidence"]
+        assert worker.calls == 1 and reviewer.calls == 2
+        return
+    if case == "counterexample":
+        result = driver.change(run=pending.run_dir.name, acceptance_file=path.relative_to(workspace))
+        assert result.exit_code == 2 and result.run.state.phase == "needs_human"
+        assert result.run.state.active_candidate_sha == payload["candidate_sha"]
+        [latest] = set(workspace.glob("runs/*-review/review-verdict.json")) - old_reviews.keys()
+        verdict = json.loads(latest.read_bytes())
+        assert verdict["verdict"] == "needs_human" and verdict["needs_human_reason"] == "human_decision"
+        assert "反例" in verdict["summary"]
+        assert "approve" in latest.with_name("review-runner-output.txt").read_text(encoding="utf-8")
+        [finish] = workspace.glob("runs/*-loop/finish-summary.json")
+        assert json.loads(finish.read_bytes())["finish_status"] != "ready_to_commit"
+        assert "token=x" not in reviewer.prompts[-1] and "宿主报告了反例" in reviewer.prompts[-1]
+        from vega.agent_explain import build_agent_explanation
+        explanation = build_agent_explanation(result.run.run_dir, result.run.state, result.run.plan)
+        assert "结果无法自动采用" in explanation.reason
+        assert "未启动 Coding Worker" in result.message and "冲突须人工核实" in result.message
+        assert "review.supplement" not in driver.change(run=pending.run_dir.name).safe_actions
+        assert worker.calls == 1 and reviewer.calls == 2
+        return
     if case == "accepted":
         from vega.agent_explain import build_agent_explanation
         explanation = build_agent_explanation(pending.run_dir, pending.state, pending.plan)
@@ -959,3 +991,19 @@ def test_acceptance_submission_uses_git_object_id_formats():
         assert AcceptanceSubmission(run_id="run", candidate_sha="a" * size, records=[record]).candidate_sha == "a" * size
     with pytest.raises(ValidationError):
         AcceptanceSubmission(run_id="run", candidate_sha="a" * 41, records=[record])
+
+
+def test_counterexample_requires_boolean_and_independent_sources():
+    from pydantic import ValidationError
+    from vega.acceptance_submission import AcceptanceSubmission
+
+    record = dict(check="检查", action="操作", result="反例", uncovered="无", source="tool_transcript")
+    payload = dict(run_id="run", candidate_sha="a" * 40, records=[record])
+    for value in (0, 1, "true", "false", None):
+        with pytest.raises(ValidationError):
+            AcceptanceSubmission(**payload, counterexample=value)
+    assert AcceptanceSubmission(**payload, counterexample=True).counterexample
+    payload["records"].append(dict(record, source="worker_report"))
+    with pytest.raises(ValidationError):
+        AcceptanceSubmission(**payload, counterexample=True)
+    assert not AcceptanceSubmission(**payload, counterexample=False).counterexample

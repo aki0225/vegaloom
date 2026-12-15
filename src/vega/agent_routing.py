@@ -103,7 +103,7 @@ def _route(
             ["human"],
             "human",
             f"gate.{code}.blocked",
-            f"{label} 明确要求人工处理，不能自动 repair 或 replan",
+            f"{label} 结果无法自动采用，请人工核对结论与证据",
         )
 
     blocking_gate = _failed_gate(observation)

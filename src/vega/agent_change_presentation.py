@@ -65,7 +65,7 @@ class ChangeDriverResult:
             facts = tuple(explanation.facts)
             message = (
                 "验收材料不足。宿主 AI 请核对原候选，在原授权只读范围内主动独立补验，"
-                "通过 --acceptance-file 提交脱敏记录，在原候选复审一次。"
+                "证实后用 --acceptance-file 复审一次；实测明确违反批准要求时标 counterexample=true，无法判断则保持阻断。"
             )
         return cls(
             run=run,

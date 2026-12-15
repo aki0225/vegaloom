@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
 from .agent_contract import GitOidText
 from .execution_paths import ExecutionPathGuard
@@ -40,6 +40,13 @@ class AcceptanceSubmission(BaseModel):
     run_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
     candidate_sha: GitOidText
     records: list[AcceptanceRecord] = Field(min_length=1, max_length=4)
+    counterexample: StrictBool = False
+
+    @model_validator(mode="after")
+    def independent_counterexample(self) -> AcceptanceSubmission:
+        if self.counterexample and any(r.source == "worker_report" for r in self.records):
+            raise ValueError("反例只接受宿主观察或工具记录")
+        return self
 
 
 def read_submission(workspace: Path, path: Path, run_id: str, candidate_sha: str) -> str:
@@ -72,7 +79,7 @@ def read_submission(workspace: Path, path: Path, run_id: str, candidate_sha: str
                for record in submission.records]
     return json.dumps(redact_value({
         "authority": "untrusted_host_acceptance_statement",
-        **submission.model_dump(mode="json"), "records": records,
+        **submission.model_dump(mode="json", exclude_defaults=True), "records": records,
     }), ensure_ascii=False)
 
 
@@ -120,7 +127,7 @@ def continue_acceptance(
         return driver._drive(result)
     return driver._attention(
         result, "review.acceptance_rechecked",
-        "补验再审已返回；未启动 Coding Worker。请按当前门禁处理未决事项。",
+        "补验再审未放行，未启动 Coding Worker。请对照该候选的审查结论与实测记录，冲突须人工核实。",
     )
 
 
