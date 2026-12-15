@@ -1302,7 +1302,8 @@ class LoopAutomationRuntime:
                 progress_reporter=make_execution_progress_reporter(
                     run_dir, self.progress_reporter, iteration=iteration_number,
                 ),
-                verification_commands=verification_commands, baseline_check=baseline_check,
+                verification_commands=verification_commands,
+                **({"baseline_check": baseline_check} if baseline_check else {}),
                 comparison_base_sha=state.comparison_base_sha,
                 comparison_paths=tuple(state.comparison_paths),
             )
