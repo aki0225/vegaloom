@@ -201,6 +201,7 @@ def test_change_timeout_reaches_repair_retry_and_integration_review(tmp_path, mo
     assert reviewer.timeouts == [123, 123, 123, 123]
     assert reviewer.prompts[-1].startswith("# Vega 最终集成审查")
     assert all("触发条件、实得与预期" in prompt for prompt in reviewer.prompts)
+    assert all("缺必要实测不得 approve" in prompt for prompt in reviewer.prompts)
     assert "acceptance_missing" in reviewer.prompts[-1]
     assert all(prompt.startswith("# 任务：隔离代码审查") for prompt in reviewer.prompts[:-1])
     [integration] = (approved.run_dir / "integration-reviews").glob("*.json")
