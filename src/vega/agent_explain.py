@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from . import agent_explain_codes as explain_codes
 from .agent_recovery_display import acceptance_for_display, core_recheck_for_display
@@ -11,7 +11,7 @@ from .agent_contract import AgentCheckpoint, AgentDecision, AgentPhase, AgentPla
 from .agent_planning_handoff import can_offer_handoff
 from .agent_provider_explain import with_provider_warnings
 from .agent_status_projection import AgentStatusProjection, build_agent_status_projection
-from .agent_status_sources import decision_explanation_detail, explanation_detail
+from .agent_status_sources import current_risk_guidance, decision_explanation_detail, explanation_detail
 from .provider_session import PROVIDER_SESSIONS_ARTIFACT
 
 
@@ -24,6 +24,7 @@ class AgentExplanation(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    _risk_guidance: str | None = PrivateAttr(default=None)
     run_id: str
     phase: AgentPhase
     outcome: ExplanationOutcome
@@ -146,10 +147,11 @@ def build_agent_explanation(
     if phase is not None:
         return with_provider_warnings(phase, provider_warnings)
     if decision is not None and checkpoint is not None:
-        return with_provider_warnings(
-            _decision_explanation(state, status, checkpoint, decision),
-            provider_warnings,
-        )
+        result = _decision_explanation(state, status, checkpoint, decision)
+        if guidance := current_risk_guidance(decision, getattr(inputs, "card", None)):
+            result._risk_guidance = guidance
+            result.reason += f"。{guidance}"
+        return with_provider_warnings(result, provider_warnings)
     if checkpoint is not None:
         return with_provider_warnings(
             _checkpoint_explanation(state, status, checkpoint),

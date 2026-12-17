@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from vega.agent_change_presentation import ChangeDriverResult
 from vega.agent_contract import (
     AgentObservation,
     AgentPlan,
@@ -17,6 +18,7 @@ from vega.agent_contract import (
 )
 from vega.agent_status_evidence import build_supervisor_evidence
 from vega.agent_status_card import _build_status_card
+from vega.agent_explain import build_agent_explanation
 from vega.agent_visibility import render_agent_status_card
 from vega.execution_control import ExecutionLease
 from vega.project_config import ScopeConfig, scope_policy_sha256
@@ -72,6 +74,70 @@ def test_supervisor_evidence_requires_bound_success_artifacts(tmp_path: Path) ->
     ]
 
 
+@pytest.mark.parametrize("case", [
+    "current", "security", "limit", "old", "duplicate", "foreign", "control", "sensitive",
+    "stale", "tamper", "bool_round", "bool_count", "empty",
+])
+def test_risk_guidance_requires_bound_current_paths(tmp_path: Path, case: str) -> None:
+    run_dir = _run_dir(tmp_path)
+    state = _state().model_copy(update={"phase": "needs_human", "execution_protocol": 2})
+    path = {"current": "src/example.py", "sensitive": "key.pem"}.get(case, "tests/security/test_example.py")
+    files = [path, *(f"src/{i}.py" for i in range(7 if case == "limit" else 1))]
+    plan = _plan(files)
+    observation = _observation().model_copy(update={"changed_files": files})
+    observation = _write_valid_evidence(run_dir, observation, state).model_copy(update={
+        "risk": "blocked", "verification": "passed", "core_evidence": "passed",
+    })
+    hit = {"foreign": "other.py", "control": "bad\u202ename", "limit": ", ".join(files)}.get(case, path)
+    reason = dict(code="high_risk_paths", severity="high", message="不可信原文", evidence=hit)
+    gate = dict(risk="high", recommendation="human-review", reasons=[reason] * (2 if case == "duplicate" else 1),
+                changed_files=files[::-1])
+    source = "" if case == "empty" else "reflect"
+    iteration = dict(iteration=True if case == "bool_round" else 1, verification_status="passed",
+                     reflect_run=source, risk_gate_source_run=source, risk_gate_status="success",
+                     risk_gate_risk="high", risk_gate_recommendation="human-review")
+    rounds = [iteration, dict(iteration, iteration=2)] if case == "old" else [iteration]
+    finish = dict(run_id=observation.child_run, finish_status="needs_human", verification_passed=True,
+                  latest_verification_failed=False, iterations=rounds, risk_gate_results=[gate],
+                  artifact_integrity=dict(valid=True, risk_gate_result_count=True if case == "bool_count" else 1, issues=[]),
+                  evidence_freshness=dict(fresh=True, source_run=source, issues=[]))
+    observation = _bind_human_finish(run_dir, observation, finish)
+    if case == "tamper":
+        (run_dir.parent / observation.child_run / "finish-summary.json").write_text("{}")
+    items = build_supervisor_evidence(run_dir, state, observation, plan)
+    status = dict(recorded_phase=state.phase, effective_phase=state.phase, allowed_actions=["human"],
+                  risk="blocked", verification="passed", workspace_current=case != "stale",
+                  evidence_health="passed" if items[-1].status == "passed" else "stale")
+    decision = SimpleNamespace(reason_code="gate.risk.blocked", reason="原告警", source="deterministic",
+                               selected_action="human", allowed_actions=["human"])
+    card = SimpleNamespace(phase=state.phase, integrity_warning=None, supervisor_evidence=items, **status)
+    projection = SimpleNamespace(state=state, plan=plan, payload=status, observation=observation,
+                                 card=card, decision=decision,
+                                 checkpoint=SimpleNamespace(checkpoint_id="checkpoint-01", evidence_refs=[]),
+                                 decision_issue=None, provider_interactions=[], provider_warnings=[])
+    run = SimpleNamespace(state=state, plan=plan, run_dir=run_dir)
+
+    def attention():
+        return ChangeDriverResult.attention(run, explanation, "workflow.needs_human", "人工边界", ())
+
+    explanation = build_agent_explanation(run_dir, state, plan, status_projection=projection)
+    result = attention()
+    assert result.exit_code == 2 and result.reason_code == "workflow.needs_human"
+    assert explanation.reason.startswith("原告警") and result.safe_actions == ("human.review",)
+    if case in {"current", "security", "limit"}:
+        assert path in explanation.reason and path in result.message and "人工核对" in result.message
+        assert ("断言" in result.message) == (case != "current")
+        assert ("可能还有" in result.message) == (case == "limit")
+        assert "不可信原文" not in explanation.reason + result.message
+        explanation.run_id = "other"
+        assert attention().message == "人工边界"
+    else:
+        assert explanation.reason == "原告警" and result.message == "人工边界"
+        decision.reason = "命中高风险路径：src/example.py。请人工核对这些文件的改动及影响范围。"
+        explanation = build_agent_explanation(run_dir, state, plan, status_projection=projection)
+        assert attention().message == "人工边界"
+
+
 @pytest.mark.parametrize("case", ["human", "human_stale", "human_corrupt", "failed", "timed_out", "stopped", "termination-unconfirmed", "unconfirmed_command", "corrupt", "drift", "old_iteration"])
 def test_bound_core_interruption_remains_visible_without_success(tmp_path: Path, case: str) -> None:
     run_dir = _run_dir(tmp_path)
@@ -94,15 +160,7 @@ def test_bound_core_interruption_remains_visible_without_success(tmp_path: Path,
     if case.startswith("human"):
         finish.update(verification_passed=True, verification_results=[], iterations=[])
         finish["evidence_freshness"] = {"fresh": case != "human_stale"}
-    finish_path.write_text(json.dumps(finish), encoding="utf-8")
-    summary_path = run_dir / _child_ref(observation)
-    summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    summary["core"].update(status="needs_human", finish_status="needs_human",
-                           finish_sha256=hashlib.sha256(finish_path.read_bytes()).hexdigest())
-    summary_path.write_text(json.dumps(summary), encoding="utf-8")
-    observation = observation.model_copy(update={"evidence_sha256": {
-        **observation.evidence_sha256, _child_ref(observation): hashlib.sha256(summary_path.read_bytes()).hexdigest(),
-    }})
+    observation = _bind_human_finish(run_dir, observation, finish)
     if case in {"corrupt", "human_corrupt"}:
         finish_path.write_text("{}", encoding="utf-8")
     evidence = build_supervisor_evidence(run_dir, state, observation, _plan())
@@ -264,7 +322,7 @@ def _state() -> AgentState:
     )
 
 
-def _plan() -> AgentPlan:
+def _plan(paths: list[str] | None = None) -> AgentPlan:
     return AgentPlan(
         task_id="task-01",
         user_goal="修复问题",
@@ -272,7 +330,7 @@ def _plan() -> AgentPlan:
             AgentWorkItem(
                 work_item_id="W1",
                 objective="修改示例文件",
-                allowed_paths=["src/example.py"],
+                allowed_paths=paths or ["src/example.py"],
                 forbidden_paths=["secrets/**"],
             )
         ],
@@ -376,7 +434,7 @@ def _write_valid_evidence(
         encoding="utf-8",
     )
     scope = ScopeConfig(
-        allowed_paths=["src/example.py"],
+        allowed_paths=observation.changed_files,
         forbidden_paths=["secrets/**"],
     )
     for stage in ("post-worker", "post-core"):
@@ -393,7 +451,7 @@ def _write_valid_evidence(
                     current_head_sha="a" * 40,
                     allowed_paths=list(scope.allowed_paths),
                     forbidden_paths=list(scope.forbidden_paths),
-                    changed_files=["src/example.py"],
+                    changed_files=observation.changed_files,
                 ).model_dump(mode="json")
             ),
             encoding="utf-8",
@@ -427,3 +485,16 @@ def _scope_ref_for_ids(operation_id: str, stage: str) -> str:
         f"plan-scope/{stage}-"
         f"{canonical_digest({'operation_id': operation_id, 'stage': stage})}.json"
     )
+
+
+def _bind_human_finish(run_dir: Path, observation: AgentObservation, finish: dict) -> AgentObservation:
+    finish_path = run_dir.parent / observation.child_run / "finish-summary.json"
+    finish_path.write_text(json.dumps(finish), encoding="utf-8")
+    summary_path = run_dir / _child_ref(observation)
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary["core"].update(status="needs_human", finish_status="needs_human",
+                           finish_sha256=hashlib.sha256(finish_path.read_bytes()).hexdigest())
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    return observation.model_copy(update={"evidence_sha256": {
+        **observation.evidence_sha256, _child_ref(observation): hashlib.sha256(summary_path.read_bytes()).hexdigest(),
+    }})

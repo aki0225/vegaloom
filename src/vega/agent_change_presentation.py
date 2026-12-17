@@ -58,10 +58,15 @@ class ChangeDriverResult:
         if reason_code == "workflow.needs_human" and explanation and explanation.reason_code == "gate.review.blocked":
             message = explanation.reason
         if (reason_code == "workflow.needs_human" and run
-                and needs_side_effect_check(explanation, run.state.run_id)
                 and run.run_dir.name == run.state.run_id
                 and run.state.phase == "needs_human"):
-            message = UNKNOWN_SIDE_EFFECTS_GUIDANCE
+            if needs_side_effect_check(explanation, run.state.run_id):
+                message = UNKNOWN_SIDE_EFFECTS_GUIDANCE
+            elif (explanation and explanation.run_id == run.state.run_id
+                  and explanation.phase == "needs_human" and explanation.source == "decision"
+                  and explanation.reason_code == "gate.risk.blocked" and "human.review" in explanation.safe_actions
+                  and explanation._risk_guidance):
+                message = f"{message} {explanation._risk_guidance}"
         candidate_sha = None
         facts: tuple[str, ...] = ()
         if (reason_code == "workflow.needs_human" and run and run.state.active_candidate_sha

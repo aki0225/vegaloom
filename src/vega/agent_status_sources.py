@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from datetime import UTC, datetime
+
+from pydantic import Field
 
 from .agent_candidate_evidence import matches_accepted_candidate_transition
 from .agent_contract import (
@@ -11,6 +14,7 @@ from .agent_contract import (
     AgentState,
     AgentStatusCard,
     AgentPlan,
+    SupervisorEvidenceItem,
 )
 from .agent_repository_binding import capture_bound_workspace
 from .agent_status_artifacts import (
@@ -19,6 +23,8 @@ from .agent_status_artifacts import (
     load_bounded_decision,
     load_bounded_observation,
 )
+from .models import GateResult, LoopIterationState
+from .redaction import is_sensitive_path, redact_text
 from .provider_session import ProviderSessionState, load_provider_sessions
 from .workspace_snapshot import ReviewWorkspaceSnapshot
 from .agent_change_run import load_candidate_artifact, load_change_run_context
@@ -99,6 +105,58 @@ def verification_interruption_detail(finish: dict, observation: AgentObservation
         return f"Core 验证中断：{interruption}；后续 {remaining} 条验证未运行{review}（已绑定的历史记录）。"
     except (KeyError, IndexError, TypeError, AttributeError):
         return None
+
+
+class CoreFinishEvidence(SupervisorEvidenceItem):
+    """只在本次状态投影内传递，不从历史提示文本恢复。"""
+
+    guidance: str | None = Field(exclude=True)
+
+
+def risk_path_guidance(finish: dict, observation: AgentObservation) -> str | None:
+    if (observation.risk != "blocked" or observation.verification != "passed"
+            or observation.core_evidence != "passed" or observation.external_side_effects != "none"):
+        return None
+    try:
+        # Core 按迭代顺序收集成功的 GateResult；只采用与最近一轮一一对应的结果。
+        rounds, results = finish["iterations"], finish["risk_gate_results"]
+        latest = LoopIterationState.model_validate(rounds[-1], strict=True)
+        count = finish["artifact_integrity"]["risk_gate_result_count"]
+        gate = GateResult.model_validate(results[-1], strict=True)
+        if (type(count) is not int or count != len(results) or count != len(rounds)
+                or finish["artifact_integrity"]["issues"] != [] or finish["evidence_freshness"]["issues"] != []
+                or latest.iteration != count or latest.lifecycle != "completed"
+                or latest.verification_status != "passed" or latest.risk_gate_status != "success"
+                or not latest.reflect_run or not latest.reflect_run.strip()
+                or latest.reflect_run != latest.risk_gate_source_run
+                or latest.reflect_run != finish["evidence_freshness"]["source_run"]
+                or not gate.risk == latest.risk_gate_risk == "high"
+                or not gate.recommendation == latest.risk_gate_recommendation == "human-review"
+                or sorted(gate.changed_files) != sorted(observation.changed_files)):
+            return None
+        hit, = (r for r in gate.reasons if r.code == "high_risk_paths")
+        paths = hit.evidence.split(", ")
+        if (hit.severity != "high" or len(paths) > 8 or len(set(paths)) != len(paths)
+                or len(hit.evidence) > 512 or redact_text(hit.evidence) != hit.evidence
+                or any("," in name for name in gate.changed_files)
+                or any(gate.changed_files.count(p) != 1 or is_sensitive_path(p)
+                       or not re.fullmatch(r"(?:[\w-][\w.-]*/)*[\w-][\w.-]*", p) for p in paths)):
+            return None
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    more = "（可能还有其他命中）" if len(paths) == 8 else ""
+    check = "，尤其检查安全测试的断言是否削弱了原有覆盖" if any(p.startswith("tests/security/") for p in paths) else ""
+    return f"命中高风险路径：{hit.evidence}{more}。请人工核对改动及影响范围{check}。"
+
+
+def current_risk_guidance(decision: AgentDecision, card: AgentStatusCard | None) -> str | None:
+    if (decision.reason_code != "gate.risk.blocked" or decision.selected_action != "human"
+            or not card or card.phase != "needs_human" or card.workspace_current is not True
+            or card.evidence_health != "passed" or card.verification != "passed" or card.risk != "blocked"
+            or card.integrity_warning):
+        return None
+    core = [item for item in card.supervisor_evidence if isinstance(item, CoreFinishEvidence)]
+    return core[0].guidance if len(core) == 1 else None
 
 
 def explanation_detail(status: dict, fallback: str) -> str:
