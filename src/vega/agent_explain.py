@@ -374,13 +374,13 @@ def _decision_explanation(
 ) -> AgentExplanation:
     reason_code = decision.reason_code or "decision.legacy"
     category = explain_codes.block_category_for_reason_code(reason_code)
-    outcome: ExplanationOutcome = (
-        "attention_required"
-        if decision.selected_action in {"human", "replan"}
-        else "ready"
-    )
+    outcome: ExplanationOutcome = "attention_required" if decision.selected_action in {"human", "replan"} else "ready"
     unknowns: list[str] = []
-    if category == "authorization":
+    if reason_code == "side_effects.unknown":
+        unknowns.append(
+            "尚不清楚上次操作是否已对外生效。请先核对原执行记录和目标系统的实际结果，核实前不要重复操作。"
+        )
+    elif category == "authorization":
         unknowns.append("所需人工授权尚未取得")
     elif category == "evidence":
         unknowns.append("当前证据不足以安全自动继续")

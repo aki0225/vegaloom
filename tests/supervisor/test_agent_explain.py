@@ -258,6 +258,7 @@ def test_completed_core_ignores_stale_pending_interaction(
     ("reason_code", "expected_code", "expected_category"),
     [
         ("side_effects.unknown", "side_effects.unknown", "authorization"),
+        ("approval.contract_required", "approval.contract_required", "authorization"),
         ("evidence.core_untrusted", "evidence.core_untrusted", "evidence"),
         (None, "decision.legacy", None),
     ],
@@ -287,6 +288,12 @@ def test_checkpoint_decision_uses_stable_code_with_legacy_compatibility(
     assert result.reason.startswith("需要人工确认外部副作用")
     assert ("timed_out" in result.reason) == (reason_code == "evidence.core_untrusted")
     assert f"checkpoints/{checkpoint.checkpoint_id}.json" in result.evidence_refs
+    if reason_code == "side_effects.unknown":
+        assert result.unknowns == [
+            "尚不清楚上次操作是否已对外生效。请先核对原执行记录和目标系统的实际结果，核实前不要重复操作。"
+        ]
+    elif reason_code == "approval.contract_required":
+        assert result.unknowns == ["所需人工授权尚未取得"]
 
 
 @pytest.mark.parametrize("verification,health,workspace,warning,items,expected", [
