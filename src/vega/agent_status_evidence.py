@@ -23,7 +23,7 @@ from .execution_control import ExecutionLease
 from .project_config import ScopeConfig, scope_policy_sha256
 from .run_utils import resolve_run_dir
 from .scope_gate import ScopeGateResult
-from .agent_status_sources import verification_interruption_detail
+from .agent_status_sources import CoreFinishEvidence, risk_path_guidance, verification_interruption_detail
 
 
 _STAGES = ("post-worker", "post-core")
@@ -428,10 +428,10 @@ def _core_evidence(
         run_dir, *live_change, observation, child_dir, finish, child_payload.get("retry_reason"),
     ):
         return _item("核心完成", "stale", "当前 Core 或最终集成审查证据缺失、损坏或已过期")
-    return _item(
-        "核心完成",
-        "passed",
-        "验证通过、完成证据完整且新鲜；等待人工确认，不代表允许提交或自动继续"
+    return CoreFinishEvidence(
+        label="核心完成", status="passed",
+        guidance=risk_path_guidance(finish, observation) if finish_status == "needs_human" else None,
+        detail="验证通过、完成证据完整且新鲜；等待人工确认，不代表允许提交或自动继续"
         if finish_status == "needs_human" else
         "finish_status=ready_to_commit；Core 报告中的 worker/scope=skipped 仅表示 assist Core 未自行执行这些步骤",
     )
