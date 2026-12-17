@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Literal
 from .agent_change_task_card import TaskCardSelection
 from .agent_change_contract import ExecutionWorkItem
 from .agent_contract import AgentPhase, canonical_digest
+from .agent_explain_codes import UNKNOWN_SIDE_EFFECTS_GUIDANCE, needs_side_effect_check
 from .agent_run import AgentRun
 from .agent_runtime_support import load_agent_bundle_with_context
 from .redaction import redact_text
@@ -56,6 +57,11 @@ class ChangeDriverResult:
             message = prefix + explanation.reason
         if reason_code == "workflow.needs_human" and explanation and explanation.reason_code == "gate.review.blocked":
             message = explanation.reason
+        if (reason_code == "workflow.needs_human" and run
+                and needs_side_effect_check(explanation, run.state.run_id)
+                and run.run_dir.name == run.state.run_id
+                and run.state.phase == "needs_human"):
+            message = UNKNOWN_SIDE_EFFECTS_GUIDANCE
         candidate_sha = None
         facts: tuple[str, ...] = ()
         if (reason_code == "workflow.needs_human" and run and run.state.active_candidate_sha

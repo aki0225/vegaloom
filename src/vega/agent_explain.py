@@ -377,9 +377,7 @@ def _decision_explanation(
     outcome: ExplanationOutcome = "attention_required" if decision.selected_action in {"human", "replan"} else "ready"
     unknowns: list[str] = []
     if reason_code == "side_effects.unknown":
-        unknowns.append(
-            "尚不清楚上次操作是否已对外生效。请先核对原执行记录和目标系统的实际结果，核实前不要重复操作。"
-        )
+        unknowns.append(explain_codes.UNKNOWN_SIDE_EFFECTS_GUIDANCE)
     elif category == "authorization":
         unknowns.append("所需人工授权尚未取得")
     elif category == "evidence":
