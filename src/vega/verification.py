@@ -316,7 +316,9 @@ def _run_command(
     started = time.perf_counter()
     environment = {"PYTHONDONTWRITEBYTECODE": "1"}
     if verification_temp is not None:
-        environment[VERIFICATION_TEMP_ENV] = str(verification_temp)
+        temp_path = str(verification_temp)
+        for name in (VERIFICATION_TEMP_ENV, "TMPDIR", "TEMP", "TMP"):
+            environment[name] = temp_path
     result = run_owned_process(
         _shell_command(executed_command),
         "",

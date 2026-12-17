@@ -774,6 +774,9 @@ def test_verification_temp_placeholder_isolates_iterations_and_commands(
         assert environment == {
             "PYTHONDONTWRITEBYTECODE": "1",
             "VEGA_VERIFICATION_TEMP": str(expected_temp),
+            "TMPDIR": str(expected_temp),
+            "TEMP": str(expected_temp),
+            "TMP": str(expected_temp),
         }
         shell_text = command if isinstance(command, str) else " ".join(command)
         assert "VEGA_VERIFICATION_TEMP" in shell_text
@@ -1027,8 +1030,12 @@ def test_posix_verification_temp_env_does_not_re_evaluate_path(tmp_path: Path) -
                 "verification:",
                 "  commands:",
                 (
-                    "    - python -c \"import sys; from pathlib import Path; "
-                    "path=Path(sys.argv[1]); assert path.is_dir(); print('safe')\" "
+                    "    - python -c \"import subprocess, sys, tempfile; from pathlib import Path; "
+                    "path=Path(sys.argv[1]); assert path.is_dir(); "
+                    "assert path.samefile(tempfile.gettempdir()); "
+                    "child=subprocess.check_output([sys.executable, '-c', "
+                    "'import tempfile; print(tempfile.gettempdir())'], text=True); "
+                    "assert path.samefile(child.rstrip()); print('safe')\" "
                     "{{vega_verification_temp}}"
                 ),
                 "  max_commands: 1",

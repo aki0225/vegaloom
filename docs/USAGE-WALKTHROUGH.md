@@ -23,6 +23,8 @@ pytest 固定验证应使用 Runtime 独占临时目录，例如：
 python -m pytest tests/test_example.py --basetemp={{vega_verification_temp}}/pytest -o cache_dir={{vega_verification_temp}}/cache
 ```
 `{{vega_verification_temp}}` 由 Runtime 按本次验证展开，不由 Worker 直接执行。
+仅对使用该占位符的命令，Runtime 将 `VEGA_VERIFICATION_TEMP`、`TMPDIR`、`TEMP` 和 `TMP`
+设为当前命令的独占目录。Python 的 `tempfile` 和继承这些变量的子进程默认使用该目录，宿主环境保持不变。
 Worker 必要的局部自检应使用自己的独立临时目录，不复用或清理正式门禁目录。
 
 Codex 宿主接入可选：`vega adapters init codex --repo .` 生成
