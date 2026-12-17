@@ -1,7 +1,27 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from .agent_explain import AgentExplanation
+
+
+UNKNOWN_SIDE_EFFECTS_GUIDANCE = (
+    "尚不清楚上次操作是否已对外生效。请先核对原执行记录和目标系统的实际结果，核实前不要重复操作。"
+)
+
+
+def needs_side_effect_check(
+    explanation: AgentExplanation | None, run_id: str,
+) -> bool:
+    return (
+        explanation is not None
+        and explanation.reason_code == "side_effects.unknown"
+        and explanation.run_id == run_id
+        and explanation.phase == "needs_human"
+        and "human.review" in explanation.safe_actions
+    )
 
 
 BlockCategory = Literal[

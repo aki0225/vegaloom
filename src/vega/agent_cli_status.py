@@ -4,7 +4,7 @@ from pathlib import Path
 
 from .agent_cli_snapshot import AgentCliSnapshot
 from .agent_status_history import verification_label
-from .agent_explain_codes import PublicActionId
+from .agent_explain_codes import UNKNOWN_SIDE_EFFECTS_GUIDANCE, PublicActionId, needs_side_effect_check
 from .agent_repository_binding import load_run_metadata
 from .run_status import render_run_status_payload
 
@@ -313,7 +313,16 @@ def _action_texts(
     snapshot: AgentCliSnapshot,
 ) -> list[str]:
     values = _action_values(snapshot)
-    return [_ACTION_TEXT[action].format(**values) for action in actions]
+    check_effects = (
+        snapshot.status.get("run_id") == snapshot.target.run_dir.name
+        and snapshot.status.get("agent_phase") == "needs_human"
+        and needs_side_effect_check(snapshot.explanation, snapshot.target.run_dir.name)
+    )
+    return [
+        UNKNOWN_SIDE_EFFECTS_GUIDANCE if check_effects and action == "human.review"
+        else _ACTION_TEXT[action].format(**values)
+        for action in actions
+    ]
 
 
 def _action_values(snapshot: AgentCliSnapshot) -> dict[str, str]:

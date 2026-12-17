@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 import vega.agent_child_status as child_status_module
 import vega.agent_cli_snapshot as cli_snapshot_module
 import vega.agent_status_projection as status_projection_module
+from vega.agent_change_presentation import ChangeDriverResult
 from vega.agent_cli_snapshot import (
     AgentCliRun,
     AgentCliSnapshot,
@@ -36,6 +37,47 @@ from vega.provider_session import (
     save_provider_sessions,
 )
 from vega.run_status import run_status_payload
+
+
+@pytest.mark.parametrize(
+    ("reason_code", "explanation_run", "phase", "special"),
+    [
+        ("side_effects.unknown", "current", "needs_human", True),
+        ("side_effects.unknown", "other", "needs_human", False),
+        ("side_effects.declared", "current", "needs_human", False),
+        ("side_effects.unknown", "current", "ready", False),
+    ],
+)
+def test_change_and_next_steps_for_unknown_side_effects(
+    tmp_path: Path, reason_code: str, explanation_run: str, phase: str, special: bool,
+) -> None:
+    target = AgentCliRun(tmp_path, tmp_path / "runs/current", "explicit")
+    run = SimpleNamespace(
+        run_dir=target.run_dir, plan=SimpleNamespace(unresolved_decisions=[]),
+        state=SimpleNamespace(run_id="current", phase=phase, active_candidate_sha=None),
+    )
+    explanation = AgentExplanation(
+        run_id=explanation_run, phase=phase, outcome="attention_required",
+        source="decision", actor="runtime", reason_code=reason_code,
+        reason="动态原因：立即重试", unknowns=["输入原文：重新授权"],
+        safe_actions=["human.review", "evidence.inspect"],
+    )
+    snapshot = AgentCliSnapshot(target, {"run_id": "current", "agent_phase": phase}, explanation)
+    result = ChangeDriverResult.attention(run, explanation, "workflow.needs_human", "人工边界", ())
+    step = render_compact_agent_status(snapshot).split("- 下一步：", 1)[1].splitlines()[0]
+    actions = render_agent_explanation(snapshot, full=False).split("## 下一步", 1)[1].split("## 证据引用")[0]
+
+    assert result.reason_code == "workflow.needs_human" and result.exit_code == 2
+    assert result.safe_actions == ("human.review", "evidence.inspect")
+    assert actions.strip().splitlines() == [f"- {step}", "- 人工检查下方“证据引用”列出的 Artifact。"]
+    if special:
+        assert result.message == step
+        assert "尚不清楚上次操作是否已对外生效" in step
+        assert "先核对原执行记录和目标系统的实际结果，核实前不要重复操作" in step
+        assert all(text not in step for text in ("授权", "动态原因", "输入原文", "立即重试"))
+    else:
+        assert result.message == "人工边界"
+        assert "调整授权边界" in step
 
 
 @pytest.mark.parametrize("phase", ["awaiting_approval", "completed", "needs_human"])
