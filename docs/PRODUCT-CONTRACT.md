@@ -118,8 +118,11 @@ Execution Plan 记录 Agent 可以调整的实现安排：
 - 实现策略、附加检查和未决问题。
 
 `implementation_strategy` 是计划说明，不是 Worker 的完整输入，也不会整段注入 Task Brief。
-必须执行的要求应写入实际编译的 Work Item 目标或合同约束；Worker 自检使用现有 Work Item
-`verification`，不能仅写在策略说明中，也不能代替控制器的固定 Verification。
+必须执行的要求应写入实际编译的 Work Item 目标或合同约束。Worker 在批准范围内做最小行为复现和必要验收，
+保留用户或项目明确要求的独立检查。Work Item 的 `verification` 与固定验证清单逐条同序相同时，
+整套命令只列在控制器区，否则保留普通局部自检。含 `{{vega_verification_temp}}` 的命令仅由控制器执行，
+Worker 不照搬、不猜路径、不自建临时目录替代。无法安全隔离产物时，如实记录未跑项、原因和验收缺口。
+控制器仍按原顺序独立执行全部固定验证。
 
 合同不变时，Agent 可以拆分 Work Item、调整顺序、换实现方案或增加测试。Reviewer 发现原假设
 错误时返回 `replan`，由新的计划 revision 承接；Reviewer 本身不批准自己提出的新合同。
