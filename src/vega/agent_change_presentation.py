@@ -45,6 +45,7 @@ class ChangeDriverResult:
     effective_phase: AgentPhase | None = None
     candidate_sha: str | None = None
     facts: tuple[str, ...] = ()
+    evidence_refs: tuple[str, ...] = ()
 
     @classmethod
     def attention(
@@ -69,6 +70,7 @@ class ChangeDriverResult:
                 message = f"{message} {explanation._risk_guidance}"
         candidate_sha = None
         facts: tuple[str, ...] = ()
+        evidence_refs: tuple[str, ...] = ()
         if (reason_code == "workflow.needs_human" and run and run.state.active_candidate_sha
                 and explanation and explanation.run_id == run.state.run_id
                 and explanation.reason_code == "review.acceptance_missing"
@@ -76,6 +78,7 @@ class ChangeDriverResult:
             reason_code = explanation.reason_code
             candidate_sha = run.state.active_candidate_sha
             facts = tuple(explanation.facts)
+            evidence_refs = tuple(explanation.evidence_refs)
             message = (
                 "验收材料不足。宿主 AI 请核对原候选，在原授权只读范围内主动独立补验，"
                 "证实后用 --acceptance-file 复审一次；实测明确违反批准要求时标 counterexample=true，无法判断则保持阻断。"
@@ -84,6 +87,7 @@ class ChangeDriverResult:
             run=run,
             candidate_sha=candidate_sha,
             facts=facts,
+            evidence_refs=evidence_refs,
             effective_phase=explanation.phase if explanation else None,
             outcome="attention_required",
             reason_code=reason_code,
@@ -99,7 +103,10 @@ class ChangeDriverResult:
         return {
             "schema_version": 1,
             "run_id": self.run.run_dir.name if self.run is not None else None,
-            **({"candidate_sha": self.candidate_sha, "facts": list(self.facts)} if self.candidate_sha else {}),
+            **({
+                "candidate_sha": self.candidate_sha, "facts": list(self.facts),
+                "evidence_refs": list(self.evidence_refs),
+            } if self.candidate_sha else {}),
             "phase": self.effective_phase,
             "effective_phase": self.effective_phase,
             "recorded_phase": self.run.state.phase if self.run is not None else None,

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Protocol, TypeVar, cast
 
 from .agent_contract import AgentState
+from .agent_explain_codes import PublicActionId
 from .provider_session import (
     PROVIDER_SESSIONS_ARTIFACT,
     PendingInteraction,
@@ -13,6 +14,8 @@ from .provider_session import (
 
 
 class _ExplanationView(Protocol):
+    reason_code: str
+    safe_actions: list[PublicActionId]
     unknowns: list[str]
     evidence_refs: list[str]
 
@@ -78,32 +81,12 @@ def with_provider_warnings(
 
     if not warnings:
         return explanation
-    return cast(
-        ExplanationT,
-        explanation.model_copy(
-            update={
-                "unknowns": list(
-                    dict.fromkeys(
-                        [
-                            *explanation.unknowns,
-                            *(
-                                f"Provider 协调告警：{warning}"
-                                for warning in warnings
-                            ),
-                        ]
-                    )
-                ),
-                "evidence_refs": list(
-                    dict.fromkeys(
-                        [
-                            *explanation.evidence_refs,
-                            PROVIDER_SESSIONS_ARTIFACT,
-                        ]
-                    )
-                ),
-            }
-        ),
-    )
+    unknowns = [*explanation.unknowns, *(f"Provider 协调告警：{warning}" for warning in warnings)]
+    update: dict[str, object] = {"unknowns": list(dict.fromkeys(unknowns))}
+    # 补验引用统一相对 Run Workspace，协调告警只进入未知项。
+    if not (explanation.reason_code == "review.acceptance_missing" and "review.supplement" in explanation.safe_actions):
+        update["evidence_refs"] = list(dict.fromkeys([*explanation.evidence_refs, PROVIDER_SESSIONS_ARTIFACT]))
+    return cast(ExplanationT, explanation.model_copy(update=update))
 
 
 def _phase_is_active(state: AgentState) -> bool:
