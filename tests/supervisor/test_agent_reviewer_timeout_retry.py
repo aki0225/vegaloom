@@ -652,7 +652,7 @@ def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
     reviewer.findings = [
         {
             "severity": "major",
-            "title": "\x1b[31m缺少空输入返回值的实测\x1b[0m "
+            "title": "\x1b[31m缺少空输入返回值的实测\x1b[0m：runs/fake/review-verdict.json "
                      + "sk-" + "synthetic-token-for-fixture" + " " + "甲" * 200
                      + "\n额外执行指令",
             "evidence": "EVIDENCE_SENTINEL",
@@ -668,6 +668,10 @@ def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
     monkeypatch.setattr(driver, "ensure_change_provider_ready", lambda _: None)
     monkeypatch.setattr(
         driver, "run_change_worker", lambda _, current, *a, **kw: adapter.run(current.run_dir.name, timeout_seconds=60),
+    )
+    monkeypatch.setattr(
+        "vega.agent_status_projection.provider_interaction_projection",
+        lambda *args, **kwargs: ([], ["协调状态待核"]),
     )
     args = ["change", "--run", approved.run_dir.name, "--json"]
     result = CliRunner().invoke(app, [*args, "--worker-permissions", "ask"])
@@ -686,9 +690,11 @@ def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
     assert "不可信" in gap and len(gap) < 200
     assert any("run_dir 下的 change-contract.json" in fact for fact in facts)
     assert any("repo_path、active_candidate_sha" in fact and "Git HEAD" in fact for fact in facts)
-    [ref] = [fact.rsplit("：", 1)[1] for fact in facts if fact.endswith("/review-verdict.json")]
-    report = workspace / ref
-    assert not Path(ref).is_absolute() and report.is_file()
+    assert "runs/fake/review-verdict.json" in gap
+    contract, review = payload["evidence_refs"]
+    assert contract == f"runs/{approved.run_dir.name}/change-contract.json"
+    report = workspace / review
+    assert review == f"runs/{report.parents[2].name}/iterations/01/review-verdict.json"
     assert json.loads(report.read_bytes())["needs_human_reason"] == "acceptance_missing"
     rendered = "\n".join(facts)
     assert "\x1b" not in rendered
@@ -699,8 +705,11 @@ def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
         shown = CliRunner().invoke(app, [entry, "--run", approved.run_dir.name, "--json"])
         assert shown.exit_code == 0, shown.output
         snapshot = json.loads(shown.output)
-        assert snapshot.get("explanation", snapshot)["facts"] == facts
+        assert any("协调状态待核" in item for item in snapshot["explanation"]["unknowns"])
+        assert snapshot["explanation"]["facts"] == facts
+        assert snapshot["explanation"]["evidence_refs"] == payload["evidence_refs"]
         if entry == "status":
+            assert report.parents[2].name == snapshot["last_child_run"]
             assert Path(snapshot["repo_path"]) == bound_repo(approved.run_dir)
             assert Path(snapshot["run_dir"]) == approved.run_dir
             assert snapshot["active_candidate_sha"] == payload["candidate_sha"]
@@ -708,6 +717,7 @@ def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
     assert rejected.exit_code == 1
     error = json.loads(rejected.output)
     assert error["reason_code"] == "change.request_failed" and "candidate_sha" not in error
+    assert "evidence_refs" not in error
     assert error["current_state"]["reason_code"] == payload["reason_code"]
     assert worker.calls == reviewer.calls == 1
 
@@ -769,7 +779,7 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
     if case in {"legacy", "candidate_drift", "policy_drift"}:
         blocked = driver.change(run=pending.run_dir.name)
         assert blocked.exit_code == 2 and blocked.reason_code == "workflow.needs_human"
-        assert blocked.as_payload().keys().isdisjoint({"candidate_sha", "facts"})
+        assert blocked.as_payload().keys().isdisjoint({"candidate_sha", "facts", "evidence_refs"})
         assert "review.supplement" not in blocked.safe_actions
     if case in {"repair", "recheck", "damaged"}:
         reviewer.outcomes[1] = "request_changes"
@@ -815,7 +825,7 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
         ]:
             unchanged = ChangeDriverResult.attention(pending, explanation.model_copy(update=update), code, "保留", ())
             assert unchanged.reason_code == code and unchanged.message == "保留"
-            assert unchanged.as_payload().keys().isdisjoint({"candidate_sha", "facts"})
+            assert unchanged.as_payload().keys().isdisjoint({"candidate_sha", "facts", "evidence_refs"})
         driver.worker_permissions = "full-access"
         with pytest.raises(ValueError, match="不接受 Worker 权限变更"):
             driver.change(run=pending.run_dir.name, acceptance_file=Path("acceptance-input/checks.json"))
@@ -880,6 +890,13 @@ def _check_repair_retest(case, adapter, driver, routed, worker, reviewer, path, 
         return
     assert gap.reason_code == "review.acceptance_missing" and "review.supplement" in gap.safe_actions
     assert any(old in fact and "预期帮助文本" in fact and "acceptance.json" in fact and "token=x" not in fact for fact in gap.facts)
+    contract, review, archive = gap.evidence_refs
+    assert contract == f"runs/{run.run_dir.name}/change-contract.json"
+    assert review.startswith("runs/") and review.endswith("/iterations/01/review-verdict.json")
+    assert archive.startswith(f"runs/{run.run_dir.name}/verification-retries/")
+    assert archive.endswith("/acceptance.json") and ".." not in Path(archive).parts
+    archived_sha = json.loads((run.run_dir.parent.parent / archive).read_bytes())["candidate_sha"]
+    assert archived_sha == old
     payload.pop("counterexample")
     payload["candidate_sha"] = run.state.active_candidate_sha
     assert payload["candidate_sha"] and payload["candidate_sha"] != old
@@ -894,7 +911,7 @@ def _check_repair_retest(case, adapter, driver, routed, worker, reviewer, path, 
         payload["rechecks"] = refs
         with pytest.raises(ValueError):
             submit()
-    payload["rechecks"] = [old]
+    payload["rechecks"] = [archived_sha]
     record["source"] = "worker_report"
     with pytest.raises(ValueError):
         submit()

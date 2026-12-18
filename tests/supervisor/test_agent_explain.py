@@ -229,6 +229,7 @@ def test_invalid_provider_state_is_warning_not_core_phase_override(
     assert result.reason_code == "planning.required"
     assert result.phase == "planning"
     assert any("Provider 协调告警" in item for item in result.unknowns)
+    assert "provider-sessions.json" in result.evidence_refs
 
 
 def test_completed_core_ignores_stale_pending_interaction(
@@ -528,7 +529,7 @@ def test_recovery_explanation_skips_only_proven_ineligible_queries(
     assert "review.supplement" not in result.safe_actions
 
 
-@pytest.mark.parametrize("eligible", ["acceptance", "stale_acceptance", "missing_review_ref", "recheck"])
+@pytest.mark.parametrize("eligible", ["acceptance", "stale_acceptance", "missing_contract", "missing_review_ref", "recheck"])
 def test_recovery_explanation_keeps_full_admission_for_possible_sources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, eligible: str,
 ) -> None:
@@ -548,7 +549,9 @@ def test_recovery_explanation_keeps_full_admission_for_possible_sources(
     verdict = ReviewVerdict(verdict="needs_human", needs_human_reason="acceptance_missing", summary="验收材料不足")
     child_dir = run_dir.parent / "child-loop"
     review = child_dir / "iterations/01/review-verdict.json"
-    if eligible == "acceptance":
+    if eligible != "missing_contract":
+        (run_dir / "change-contract.json").write_text("{}\n", encoding="utf-8")
+    if eligible in {"acceptance", "missing_contract"}:
         review.parent.mkdir(parents=True)
         review.write_text(verdict.model_dump_json(), encoding="utf-8")
 

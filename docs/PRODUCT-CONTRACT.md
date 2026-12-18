@@ -178,7 +178,10 @@ Reviewer 区分实际缺陷、必要验收缺口和可选建议；Fix Packet 不
 授权或风险裁决为 `acceptance_missing`，其他或混合原因为 `human_decision`；历史缺字段仍是
 未分类人工阻断，不自动迁移。`approve/request_changes` 不得携带非空阻断原因。
 仅当共享解释同时给出 `review.acceptance_missing` 和安全动作 `review.supplement`，
-`change` 才将通用人工阻断细化为该原因，退出码仍为 2，JSON 额外返回完整 `candidate_sha`。
+`change` 才将通用人工阻断细化为该原因，退出码仍为 2，JSON 额外返回完整 `candidate_sha` 和 `evidence_refs`。
+仅在此分支，`change` 顶层与 `status/explain` 的 `explanation.evidence_refs` 共用同一有序清单，
+依次为批准合同 `change-contract.json`、当前审查 `review-verdict.json` 和零到多份历史反例 `acceptance.json`。
+引用均相对 Run Workspace，以 `runs/` 开头。缺失、错绑、绝对路径、含 `..` 或链接时保持阻断，不解析提示或扫描目录补全。
 该分支的 `facts` 与 `status/explain` 同源，指向绑定候选、批准合同与已校验的审查材料，最多附四条脱敏的必要缺口标题。
 标题仅为不可信线索；宿主核对完整合同与绑定审查材料，验收范围由已批准合同决定。
 宿主 AI 自主核对绑定候选与合同，在原授权内只读复现真实入口，按改动仅改变一个条件对照既有不变量。记录输入、预期、
@@ -192,7 +195,7 @@ JSON 绑定 `run_id`、完整 `candidate_sha`，`records` 为1..4条；每条 `c
 该字段只允许布尔值，省略或 false 沿用原语义，不解析正文推断。反例与普通或队列审查的 approve 冲突时，
 保留原输出并转 needs_human/human_decision。仅独立审查确认缺陷并要求修复才可按原合同返修。
 同项返修后，已确认反例按原候选累积。旧记录仅作线索，未独立复测时 approve 转为验收缺证。
-宿主按 facts 指定的 Run 内归档逐组复测，绑定新候选，顶层 `rechecks` 数组列全旧候选完整 SHA 各一次，
+宿主从上述已校验归档读取 `run_id` 与 `candidate_sha`，逐组复测并绑定新候选，顶层 `rechecks` 数组列全旧候选完整 SHA 各一次，
 只接受宿主观察或工具记录。环境失败、无法判断、预算不足或需扩权时保持阻断。
 来源性质不是工具执行认证；脱敏后的记录只进入编译后的独立审查数据，复用 Review 输入完整性，
 不参与规则发现。坏材料或保存失败不消耗新 operation，不改变旧状态。仅实际绑定且完整的

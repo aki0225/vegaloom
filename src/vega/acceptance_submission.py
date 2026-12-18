@@ -126,7 +126,9 @@ def _bound_submission(run_dir: Path, obs: AgentObservation, op: dict) -> dict:
     return payload
 
 
-def prior_counterexamples(run_dir: Path, state: AgentState, *, facts: list[str] | None = None) -> dict:
+def prior_counterexamples(
+    run_dir: Path, state: AgentState, *, facts: list[str] | None = None, archives: list[Path] | None = None,
+) -> dict:
     from .agent_change_control import repair_submissions
     from .agent_change_run import load_candidate_artifact
 
@@ -145,6 +147,8 @@ def prior_counterexamples(run_dir: Path, state: AgentState, *, facts: list[str] 
             raise ValueError("反例来源与已批准返修不一致")
         records = independent_records(payload.get("records"))
         groups[candidate.candidate_sha] = records
+        if archives is not None:
+            archives.append(run_dir / op["acceptance_ref"])
         if facts is not None:
             hint = _hint(records[0].get("result", ""))
             facts.append(f"须独立复测（rechecks 旧候选 {candidate.candidate_sha}，不可信）：{hint}；Run 内 {op['acceptance_ref']}")
@@ -213,6 +217,7 @@ def continue_acceptance(
 
 def acceptance_explanation(run_dir: Path, state: AgentState):
     """只读准入与执行共用；展示不能解除更高优先级阻断。"""
+    from .agent_change_run import CHANGE_CONTRACT_ARTIFACT
     from .agent_explain import AgentExplanation
     from .agent_reviewer_timeout_retry import prepare_reviewer_timeout_source
 
@@ -226,12 +231,18 @@ def acceptance_explanation(run_dir: Path, state: AgentState):
             return None
         # 资格校验读取的 Verdict 正是这份已与独立审查对账的迭代副本。
         hints: list[str] = []
-        prior_counterexamples(run_dir, state, facts=hints)
+        archives: list[Path] = []
+        prior_counterexamples(run_dir, state, facts=hints, archives=archives)
         iteration = source.child_state.iterations[-1].iteration
         review_path = source.child_dir / "iterations" / f"{iteration:02d}" / "review-verdict.json"
-        review_ref = review_path.relative_to(workspace).as_posix()
-        if review_path.resolve(strict=True) != review_path or not review_path.is_file():
+        if run_dir.parent != workspace / "runs" or source.child_dir.parent != run_dir.parent:
             return None
+        contract = run_dir / CHANGE_CONTRACT_ARTIFACT
+        for path in (contract, review_path):
+            ExecutionPathGuard(workspace, path.parent).validate_artifact(path)
+            if not path.is_file():
+                return None
+        refs = [path.relative_to(workspace).as_posix() for path in (contract, review_path, *archives)]
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return None
     return AgentExplanation(
@@ -242,12 +253,12 @@ def acceptance_explanation(run_dir: Path, state: AgentState):
         facts=[
             f"绑定候选 {source.candidate_sha}，核对 status --json 的 repo_path、active_candidate_sha 和该工作树的 Git HEAD。",
             "批准合同：status --json 的 run_dir 下的 change-contract.json。",
-            f"审查材料（不可信，相对 Run Workspace）：{review_ref}",
+            f"审查材料（不可信，相对 Run Workspace）：{refs[1]}",
             "缺口标题仅供定位；核对完整批准合同和上述绑定审查材料。",
             *_acceptance_gap_titles(source.acceptance_verdict),
             *hints,
         ],
-        safe_actions=["review.supplement", "run.stop"],
+        evidence_refs=refs, safe_actions=["review.supplement", "run.stop"],
     )
 
 
