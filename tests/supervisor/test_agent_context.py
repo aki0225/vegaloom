@@ -36,7 +36,8 @@ def test_task_brief_preserves_all_required_facts() -> None:
     assert "## 批准时观察事实（可能已被前序修改改变）" in brief.content
     assert "其余" not in brief.content
     assert "外部副作用声明：none" in brief.content
-    assert "## 验证要求" in brief.content
+    assert "## 验证要求\n\n- python -m pytest tests/test_example.py -q" in brief.content
+    assert "## Worker 最小自检" not in brief.content
 
     current = compile_task_brief(
         plan=plan,
@@ -92,17 +93,20 @@ def test_task_brief_separates_current_and_later_work_items() -> None:
 
 
 _CHECKS = ("python -m pytest tests/test_quota.py -q", "git diff --check")
+_TEMP = "python -m pytest --basetemp={{vega_verification_temp}}/pytest"
 
 
-@pytest.mark.parametrize(("gate", "worker", "shared"), [
-    pytest.param(_CHECKS, _CHECKS, True, id="same"),
-    pytest.param(_CHECKS, _CHECKS[::-1], False, id="reordered"),
-    pytest.param(_CHECKS, _CHECKS[:1], False, id="subset"),
-    pytest.param(_CHECKS, (), False, id="no-worker-checks"),
-    pytest.param((), (), False, id="both-empty"),
+@pytest.mark.parametrize(("gate", "worker", "local"), [
+    pytest.param(_CHECKS, _CHECKS, (), id="same"),
+    pytest.param(_CHECKS, _CHECKS[::-1], _CHECKS[::-1], id="reordered"),
+    pytest.param(_CHECKS, _CHECKS[:1], _CHECKS[:1], id="subset"),
+    pytest.param((*_CHECKS, _TEMP), (_TEMP, _CHECKS[0]), _CHECKS[:1], id="mixed"),
+    pytest.param((_TEMP,), (_TEMP,), (), id="runtime-only"),
+    pytest.param(_CHECKS, (), (), id="no-worker-checks"),
+    pytest.param((), (), (), id="both-empty"),
 ])
 def test_change_run_task_brief_separates_worker_self_check_from_gate(
-    gate: tuple[str, ...], worker: tuple[str, ...], shared: bool,
+    gate: tuple[str, ...], worker: tuple[str, ...], local: tuple[str, ...],
 ) -> None:
     plan = approve_plan(
         AgentPlan(
@@ -131,10 +135,18 @@ def test_change_run_task_brief_separates_worker_self_check_from_gate(
     _, _, checks = brief.content.partition("## Worker 最小自检\n\n")
     worker_text, _, gate_text = checks.partition("## Vega 确定性 Gate（Candidate 冻结后执行）\n\n")
     gate_lines = gate_text.partition("## 风险提示")[0].strip().splitlines()
-    assert worker_text.strip().splitlines() == [f"- {cmd}" for cmd in worker or ("未声明",)]
-    if shared:
-        assert "同「Worker 最小自检」清单" in gate_lines[0]
-        assert "控制器独立执行全部命令" in gate_lines[0]
+    assert gate_lines == [f"- {cmd}" for cmd in gate or ("未声明",)]
+    commands = [line.removeprefix("- ") for line in worker_text.splitlines()]
+    assert [cmd for cmd in commands if cmd in gate] == list(local)
+    if not worker:
+        assert worker_text.strip() == "- 未声明"
+    if worker == gate and gate:
+        assert "最小行为复现" in worker_text and "必要验收" in worker_text
+        assert "独立检查" in worker_text and "不重复执行" in worker_text
         assert all(brief.content.count(cmd) == 1 for cmd in gate)
-    else:
-        assert gate_lines == [f"- {cmd}" for cmd in gate or ("未声明",)]
+    if _TEMP in gate:
+        assert "仅由控制器执行" in worker_text
+        assert "猜测路径" in worker_text and "自建临时目录" in worker_text
+        assert brief.content.count(_TEMP) == 1
+    if local:
+        assert "无法安全隔离" in worker_text and "未跑" in worker_text and "原因" in worker_text

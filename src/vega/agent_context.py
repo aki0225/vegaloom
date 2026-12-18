@@ -13,6 +13,7 @@ from .agent_contract import (
 )
 from .models import AgentsInstruction
 from .redaction import redact_text
+from .verification_shell import VERIFICATION_TEMP_PLACEHOLDER
 
 
 DEFAULT_TASK_BRIEF_MAX_BYTES = 32 * 1024
@@ -206,12 +207,17 @@ def _verification_sections(
 ) -> list[tuple[str, Sequence[str]]]:
     if worker_verification is None:
         return [("验证要求", gate_verification or ["未声明"])]
-    gate_checks = gate_verification or ["未声明"]
     if worker_verification and tuple(worker_verification) == tuple(gate_verification):
-        gate_checks = ["同「Worker 最小自检」清单，由控制器独立执行全部命令。"]
+        checks = ["不重复执行整套固定验证。做最小行为复现和必要验收，保留用户或项目要求的独立检查。"]
+    else:
+        checks = [cmd for cmd in worker_verification if VERIFICATION_TEMP_PLACEHOLDER not in cmd]
+    if checks:
+        checks.append("无法安全隔离产物时，说明未跑项及原因，交控制器验证。")
+    if any(VERIFICATION_TEMP_PLACEHOLDER in cmd for cmd in gate_verification):
+        checks.append("占位符命令仅由控制器执行，勿照搬、猜测路径或自建临时目录。")
     return [
-        ("Worker 最小自检", worker_verification or ["未声明"]),
-        ("Vega 确定性 Gate（Candidate 冻结后执行）", gate_checks),
+        ("Worker 最小自检", checks or ["未声明"]),
+        ("Vega 确定性 Gate（Candidate 冻结后执行）", gate_verification or ["未声明"]),
     ]
 
 
