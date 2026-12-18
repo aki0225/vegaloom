@@ -39,10 +39,10 @@ from vega.runner import RunnerResult
 from vega.run_status import run_status_payload
 
 
-@pytest.mark.parametrize(("runtime_ignore", "goal_length", "echo_goal"), [
-    pytest.param(".tmp/", None, False, id="short-binding"),
-    pytest.param(".tmp/vega-verification/", None, True, id="short-exact-echo"),
-    pytest.param(".tmp/", 16_384, False, id="long-goal"),
+@pytest.mark.parametrize(("runtime_ignore", "goal_length", "echo_goal", "verification_retries"), [
+    pytest.param(".tmp/", None, False, 1, id="short-binding"),
+    pytest.param(".tmp/vega-verification/", None, True, 0, id="short-exact-echo"),
+    pytest.param(".tmp/", 16_384, False, 2, id="long-goal"),
 ])
 def test_contract_compiler_enters_existing_approval_flow(
     tmp_path: Path,
@@ -50,6 +50,7 @@ def test_contract_compiler_enters_existing_approval_flow(
     runtime_ignore: str,
     goal_length: int | None,
     echo_goal: bool,
+    verification_retries: int,
 ) -> None:
     repo = _repo(tmp_path / "repo")
     (repo / ".gitignore").write_text(runtime_ignore + "\n", encoding="utf-8")
@@ -66,6 +67,7 @@ def test_contract_compiler_enters_existing_approval_flow(
     started = runtime.start_planning(repo, goal=goal)
     proposal = _proposal(repo, task_id=started.state.task_id, goal="让示例函数返回 2")
     proposal.user_goal = goal
+    proposal.contract_proposal.authority_envelope.max_verification_retries = verification_retries
     proposal.contract_proposal.goal = "让示例函数返回 2\r\n保持接口\n验证结果"
     if goal_length is not None:
         proposal.contract_proposal.acceptance.append(final_acceptance)
@@ -78,6 +80,8 @@ def test_contract_compiler_enters_existing_approval_flow(
     ).run(started.run_dir.name, timeout_seconds=60)
 
     assert goal in planner.prompt
+    assert "max_verification_retries=1" in planner.prompt
+    assert all(part in planner.prompt for part in ("max_review_rounds", "N+1", "N+2", "补验"))
     saved = PlanningProposal.model_validate_json((published.run_dir / "planning-proposal.json").read_bytes())
     assert saved.user_goal == goal
     goal_schema = PlanningProposal.model_json_schema()["properties"]["user_goal"]
@@ -120,6 +124,7 @@ def test_contract_compiler_enters_existing_approval_flow(
         (run_dir / "execution-plan.json").read_text(encoding="utf-8")
     )
     assert contract["approved"] is False
+    assert contract["authority_envelope"]["max_verification_retries"] == verification_retries
     assert contract["acceptance"] == proposal.contract_proposal.acceptance
     assert contract["required_verification"] == ["python -m pytest -q"]
     assert contract["authority_envelope"]["allowed_paths"] == [

@@ -52,6 +52,11 @@ Planning Proposal；需要拆开阶段时可使用高级 `start --text`。Propos
 它不是 Approved Contract。Planner 提出的路径、命令、风险和 Work Item 只能作为编译输入；
 在 Contract Compiler 与人工批准完成前，Vega 不启动 Worker。
 
+授权和项目预算允许且未明确禁止时，新规划默认建议每项预留一次验证重试（`max_verification_retries=1`）。
+首审和 N 次返修共需 N+1 轮审查。同一候选补验消耗一次验证重试和一轮独立审查，不占返修次数，
+因此预留这次补验时建议 `max_review_rounds` 至少为 N+2。仅重跑全套固定验证不能补足缺失的验收证据。
+这项建议不改写显式零预算或已批准合同。
+
 Contract Compiler 不调用模型。它重新校验 Proposal 与 Planning 上下文绑定，只接受
 `.vega.yaml` 已登记的验证命令，并检查候选路径、风险声明和预算。通过后生成未批准的
 Change Contract、Execution Plan 和 Plan Card；任一绑定或规则检查失败时进入

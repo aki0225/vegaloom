@@ -119,7 +119,10 @@ def build_planning_prompt(
                 "additional_check_suggestions 只能逐字复制下方“显式验证命令”，不得删减、弱化或添加解释。"
                 "Contract Compiler 拒绝未在 `.vega.yaml` 登记的命令。",
                 "- authorized_risk_reviews 填空数组，由 Contract Compiler 根据候选路径和 risk.required_reviews 确定风险 ID。"
-                "语义风险写入 Work Item 的 risk_notes。允许 N 次评审驱动的返修时，max_review_rounds 至少为 N+1。",
+                "语义风险写入 Work Item 的 risk_notes。",
+                "- 授权和项目预算允许且未明确禁止时，默认建议 max_verification_retries=1，保留显式 0。"
+                "每项首审加 N 次返修需 N+1 轮审查。同一候选补验另计一轮独立审查，不占返修次数，"
+                "预留这次补验时 max_review_rounds 至少为 N+2。不得仅重复全套验证充当补验。",
                 "- 核对目标、非目标、验收与工作项一致。unresolved_questions 只写阻止合同成立、须人工裁决的冲突或取舍。"
                 "其余待验证事项、未知环境或可采用 fail-closed 默认值的情况写入 hypotheses 或 risk_notes。",
                 "",
