@@ -81,7 +81,8 @@ class ChangeDriverResult:
             evidence_refs = tuple(explanation.evidence_refs)
             message = (
                 "验收材料不足。宿主 AI 请核对原候选，在原授权只读范围内主动独立补验，"
-                "证实后用 --acceptance-file 复审一次；实测明确违反批准要求时标 counterexample=true，无法判断则保持阻断。"
+                "必要实测齐全或实测明确违反批准要求才用 --acceptance-file 复审一次，"
+                "后者标 counterexample=true，无法判断则保持阻断。"
             )
         return cls(
             run=run,

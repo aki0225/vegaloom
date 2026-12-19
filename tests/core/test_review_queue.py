@@ -161,6 +161,7 @@ def test_review_queue_splits_over_budget_diff_and_aggregates_coverage(
     assert all("本次审查时限 137 秒" in prompt for prompt in reviewer.prompts)
     assert all("触发条件、实得与预期" in prompt for prompt in reviewer.prompts)
     assert all("缺必要实测不得 approve" in prompt for prompt in reviewer.prompts)
+    assert all("可观察预期" in prompt for prompt in reviewer.prompts)
     assert all("worker 的完整聊天记录" in prompt for prompt in reviewer.prompts)
     assert len(
         {

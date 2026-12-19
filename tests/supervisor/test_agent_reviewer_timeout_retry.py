@@ -709,6 +709,8 @@ def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
         assert snapshot["explanation"]["facts"] == facts
         assert snapshot["explanation"]["evidence_refs"] == payload["evidence_refs"]
         if entry == "status":
+            assert snapshot["workspace_current"] is True and snapshot["verification"] == "passed"
+            assert snapshot["changed_files"] == ["src/one.py"]
             assert report.parents[2].name == snapshot["last_child_run"]
             assert Path(snapshot["repo_path"]) == bound_repo(approved.run_dir)
             assert Path(snapshot["run_dir"]) == approved.run_dir
@@ -838,6 +840,9 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
         assert "HOST_ACCEPTANCE_SENTINEL" not in reviewer.prompts[0]
         assert "HOST_ACCEPTANCE_SENTINEL" in reviewer.prompts[1]
         assert "untrusted_host_acceptance_statement" in reviewer.prompts[1]
+        [summary] = workspace.glob("runs/*-loop/iterations/02/test-summary.md")
+        verification = summary.read_text(encoding="utf-8").strip()
+        assert verification and verification in reviewer.prompts[1]
         # 首轮 Review 保持原分类；新审查不能覆盖旧 Artifact。
         assert old_reviews and all(p.read_bytes() == content for p, content in old_reviews.items())
         from vega.agent_runtime_support import bound_repo
