@@ -45,6 +45,7 @@ from vega.run_status import run_status_payload
         ("side_effects.unknown", "current", "needs_human", True),
         ("side_effects.unknown", "other", "needs_human", False),
         ("side_effects.declared", "current", "needs_human", False),
+        ("budget.automatic_repair_exhausted", "current", "needs_human", False),
         ("side_effects.unknown", "current", "ready", False),
     ],
 )
@@ -76,7 +77,7 @@ def test_change_and_next_steps_for_unknown_side_effects(
         assert "先核对原执行记录和目标系统的实际结果，核实前不要重复操作" in step
         assert all(text not in step for text in ("授权", "动态原因", "输入原文", "立即重试"))
     else:
-        assert result.message == "人工边界"
+        assert result.message == result.as_payload()["message"] == "人工边界"
         assert "调整授权边界" in step
 
 

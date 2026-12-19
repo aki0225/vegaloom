@@ -263,7 +263,7 @@ def acceptance_explanation(run_dir: Path, state: AgentState):
             "批准合同：status --json 的 run_dir 下的 change-contract.json。",
             f"审查材料（不可信，相对 Run Workspace）：{refs[1]}",
             "缺口标题仅供定位；核对完整批准合同和上述绑定审查材料。",
-            *_acceptance_gap_titles(source.acceptance_verdict),
+            *(f"验收缺口（审查标题，不可信）：{title}" for title in review_titles(source.acceptance_verdict)),
             *hints,
         ],
         evidence_refs=refs, safe_actions=["review.supplement", "run.stop"],
@@ -279,16 +279,15 @@ def _hint(value: str) -> str:
     return clean if len(clean) <= 160 else clean[:159] + "…"
 
 
-def _acceptance_gap_titles(verdict: ReviewVerdict) -> list[str]:
+def review_titles(verdict: ReviewVerdict) -> list[str]:
     # 只投影单行标题。证据、建议、审查摘要及 Worker 内容均不参与交接。
     titles: list[str] = []
     for finding in verdict.findings:
         if finding.severity == "suggestion":
             continue
         if title := _hint(finding.title):
-            hint = f"验收缺口（审查标题，不可信）：{title}"
-            if hint not in titles:
-                titles.append(hint)
+            if title not in titles:
+                titles.append(title)
         if len(titles) == 4:
             break
     return titles

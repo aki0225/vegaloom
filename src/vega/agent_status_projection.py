@@ -26,6 +26,7 @@ from .agent_run_status import (
 from .agent_status_card import _build_status_card, render_status_card
 from .agent_status_guidance import agent_artifact_names
 from .agent_status_sources import (
+    current_risk_guidance,
     known_candidate_transition,
     execution_for_display,
     core_verification_stage_note,
@@ -184,6 +185,12 @@ def build_agent_status_projection(
     execution, card = execution_for_display(
         run_dir, state, child_status, operation_kind, card, AGENT_PHASE_STATUS[card.phase],
     )
+    if (decision and not decision_issue and card.evidence_health == "failed"
+            and current_risk_guidance(decision, card)):
+        step = ("请先评估遗留缺陷和风险，再决定是否调整授权。"
+                if decision.reason_code == "budget.automatic_repair_exhausted"
+                else "人工复核风险与审查问题，确认后修复并重新验证、独立审查。")
+        card = card.model_copy(update={"next_step": step})
     resume_command = None
     if (
         state.phase == card.phase == "needs_human" and card.workspace_current is True

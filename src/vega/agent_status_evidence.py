@@ -23,7 +23,9 @@ from .execution_control import ExecutionLease
 from .project_config import ScopeConfig, scope_policy_sha256
 from .run_utils import resolve_run_dir
 from .scope_gate import ScopeGateResult
-from .agent_status_sources import CoreFinishEvidence, risk_path_guidance, verification_interruption_detail
+from .agent_status_sources import (
+    CoreFinishEvidence, current_repair_evidence, risk_path_guidance, verification_interruption_detail,
+)
 
 
 _STAGES = ("post-worker", "post-core")
@@ -63,12 +65,16 @@ def build_supervisor_evidence(
         for stage in _STAGES
     ]
     live_change = None
-    if live_head is not None and all(item.status == "passed" for item in [worker_item, *scope_items]):
+    bound = all(item.status == "passed" for item in [worker_item, *scope_items])
+    if live_head is not None and bound:
         bound_sha = candidate.post_core_head
         if child_payload and child_payload.get("operation_kind") == "verification_retry":
             bound_sha = child_payload.get("candidate_sha")
         if not live_head or live_head != state.accepted_checkpoint_sha or bound_sha != live_head:
             return [worker_item, *scope_items, _item("核心完成", "stale", "已接受的 Candidate 绑定不一致")]
+        live_change = state, plan
+    elif (state.phase == "needs_human" and state.active_candidate_sha == candidate.post_core_head
+          and candidate.post_core_head and bound):
         live_change = state, plan
     core_item = _core_evidence(run_dir, observation, child_payload, child_issue, live_change)
     return [worker_item, *scope_items, core_item]
@@ -378,54 +384,54 @@ def _core_evidence(
     core = child_payload.get("core")
     if not isinstance(core, dict):
         return _item("核心完成", "stale", "Core 摘要字段损坏")
-    core_status = core.get("status")
-    finish_status = core.get("finish_status")
     finish_sha256 = core.get("finish_sha256")
     if (
         not isinstance(finish_sha256, str)
         or SHA256_PATTERN.fullmatch(finish_sha256) is None
         or observation.child_run is None
     ):
-        return _item(
-            "核心完成",
-            "stale",
-            "Core 摘要终态或 finish 摘要格式不可信",
-        )
+        return _item("核心完成", "stale", "Core 摘要终态或 finish 摘要格式不可信")
     try:
         child_dir = _resolve_child_dir(run_dir, observation.child_run)
-        finish_bytes = (child_dir / "finish-summary.json").read_bytes()
+        finish_bytes = _safe_ref_path(child_dir, "finish-summary.json").read_bytes()
         finish = json.loads(finish_bytes.decode("utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
-        return _item(
-            "核心完成",
-            "stale",
-            "child finish-summary.json 缺失、损坏或无法验证",
-        )
+        return _item("核心完成", "stale", "child finish-summary.json 缺失、损坏或无法验证")
     if hashlib.sha256(finish_bytes).hexdigest() != finish_sha256:
         return _item("核心完成", "stale", "child Finish 摘要不匹配")
+    return _finish_evidence(run_dir, observation, child_dir, finish, core, live_change, child_payload.get("retry_reason"))
+
+
+def _finish_evidence(
+    run_dir: Path, observation: AgentObservation, child_dir: Path, finish: dict,
+    core: dict, live_change: tuple[AgentState, AgentPlan] | None, retry_reason: object,
+) -> SupervisorEvidenceItem:
+    core_status, finish_status = core.get("status"), core.get("finish_status")
     if isinstance(finish, dict) and finish.get("run_id") == observation.child_run and finish.get("finish_status") == finish_status != "ready_to_commit":
         detail = verification_interruption_detail(finish, observation)
         if detail or finish.get("verification_passed") is not True:
             return _item("核心完成", "failed", detail or f"finish_status={finish_status!r}；验证未通过，请查看该次验证日志")
     if (
         not isinstance(finish, dict)
-        or core_status not in {"success", "needs_human"}
+        or core_status not in ("success", "needs_human")
         or finish.get("run_id") != observation.child_run
         or finish.get("finish_status") != finish_status
-        or finish_status not in {"ready_to_commit", "needs_human"}
+        or finish_status not in ("ready_to_commit", "needs_human", "needs_fix")
         or (finish_status == "ready_to_commit" and core_status != "success")
         or finish.get("verification_passed") is not True
         or finish.get("latest_verification_failed") is not False
         or not _nested_flag(finish, "artifact_integrity", "valid")
         or not _nested_flag(finish, "evidence_freshness", "fresh")
     ):
-        return _item(
-            "核心完成",
-            "stale",
-            "child Finish 身份、验证或完整性证据不满足采用条件",
-        )
-    if live_change and not completed_change_core_current(
-        run_dir, *live_change, observation, child_dir, finish, child_payload.get("retry_reason"),
+        return _item("核心完成", "stale", "child Finish 身份、验证或完整性证据不满足采用条件")
+    if finish_status == "needs_fix":
+        if live_change and core_status == "needs_human":
+            repair = current_repair_evidence(run_dir, *live_change, observation, child_dir, finish)
+            if repair:
+                return repair
+        return _item("核心完成", "stale", "无法确认要求修复的审查与当前 Candidate 及证据一致")
+    if live_change and live_change[0].phase == "completed" and not completed_change_core_current(
+        run_dir, *live_change, observation, child_dir, finish, retry_reason,
     ):
         return _item("核心完成", "stale", "当前 Core 或最终集成审查证据缺失、损坏或已过期")
     return CoreFinishEvidence(

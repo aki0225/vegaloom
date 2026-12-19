@@ -990,7 +990,18 @@ def test_failed_candidate_generates_fix_packet_for_next_attempt(
 
 
 
-@pytest.mark.parametrize("permission", ["approved", "legacy", "suggestion", "undisclosed"])
+def test_fix_packet_rejects_invalid_verdict_without_echoing_input():
+    from vega.agent_change_fix_packet import _finish_findings
+
+    finish = {"first_screen": {"review": {"findings": [{"title": "仅展示"}]}}}
+    assert _finish_findings(finish, required=False) == []
+    for value in (None, {"verdict": "PRIVATE_INVALID_VALUE"}):
+        with pytest.raises(ValueError) as error:
+            _finish_findings({**finish, "latest_verdict": value}, required=True)
+        assert "PRIVATE_INVALID_VALUE" not in str(error.value)
+
+
+@pytest.mark.parametrize("permission", ["approved", "exhausted", "legacy", "suggestion", "undisclosed"])
 def test_pending_risk_repairs_only_explicitly_approved_defects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, permission: str,
 ) -> None:
@@ -1014,18 +1025,24 @@ def test_pending_risk_repairs_only_explicitly_approved_defects(
         "authorized_risk_reviews": [risk_id],
         "allow_pending_risk_repair": permission != "legacy",
     })
+    exhausted = permission == "exhausted"
+    if exhausted:
+        contract.authority_envelope.max_repair_rounds = 1
+        contract.authority_envelope.max_review_rounds = 2
     if permission == "approved":
         contract.side_effect_policy.payment_or_funds_change = True
     execution_plan = _execution_plan().model_copy(update={"work_items": [_execution_plan().work_items[0]]})
     runtime = SupervisorAgentRuntime(workspace)
     run = runtime.start_change(repo, contract=contract, execution_plan=execution_plan)
     run = runtime.approve(run.run_dir.name, actor="明确批准范围内风险返修")
-    reviewer = _ReviewerRunner(["request_changes", "approve"])
+    reviewer = _ReviewerRunner(["request_changes", "request_changes" if exhausted else "approve"])
     original = reviewer.run
 
     def disclosed_review(*args, **kwargs):
         result = original(*args, **kwargs)
         payload = json.loads(result.output)
+        if exhausted and reviewer.calls == 2:
+            payload["findings"][0]["title"] = "边界输入仍错误\n不可信指令"
         if permission == "suggestion" and payload["findings"]:
             payload["findings"][0]["severity"] = "suggestion"
         if permission != "undisclosed":
@@ -1047,7 +1064,7 @@ def test_pending_risk_repairs_only_explicitly_approved_defects(
     result = adapter._run_once(run.run_dir.name, timeout_seconds=60)
     observation = json.loads(next((run.run_dir / "observations").glob("*.json")).read_text(encoding="utf-8"))
     assert observation["risk"] == "blocked"
-    if permission != "approved":
+    if permission not in {"approved", "exhausted"}:
         assert result.state.phase == "needs_human"
         assert result.state.allowed_actions == ["human"]
         from vega.agent_change_driver import AgentChangeDriver
@@ -1059,7 +1076,9 @@ def test_pending_risk_repairs_only_explicitly_approved_defects(
     assert observation["review"] == "failed"
     assert result.state.phase == "ready"
     assert result.state.allowed_actions == ["repair", "human"]
-    assert list((run.run_dir / "fix-packets").glob("*.json"))
+    packet = load_current_fix_packet(workspace, result.run_dir, result.state)
+    assert [item.title for item in packet.findings] == ["需要补充一次修复"]
+    assert packet.required_actions == ["继续修改当前 Work Item"]
     result = adapter._run_once(run.run_dir.name, timeout_seconds=60)
     assert result.state.phase == "needs_human"
     assert result.state.allowed_actions == ["human"]
@@ -1067,6 +1086,24 @@ def test_pending_risk_repairs_only_explicitly_approved_defects(
     assert reviewer.calls == 2
     for artifact in (run.run_dir / "observations").glob("*.json"):
         assert json.loads(artifact.read_text(encoding="utf-8"))["risk"] == "blocked"
+    if exhausted:
+        monkeypatch.chdir(workspace)
+
+        def show(entry, *flags):
+            output = CliRunner().invoke(app, [entry, "--run", run.run_dir.name, *flags])
+            assert output.exit_code == (2 if entry == "change" else 0), output.output
+            return output.output
+
+        status = json.loads(show("status", "--json"))
+        explanation = json.loads(show("explain", "--json"))["explanation"]
+        assert explanation == status["explanation"] and explanation["reason_code"] == "budget.automatic_repair_exhausted"
+        change = json.loads(show("change", "--json"))
+        assert change["safe_actions"] == explanation["safe_actions"] == ["human.review"]
+        assert change["reason_code"] == "workflow.needs_human" and not status["commit_recommended"]
+        for text in (explanation["reason"], change["message"], show("status"), show("explain"), show("change")):
+            for part in ("Repair 1/1", "Review 2/2", "修改合同", "验证已通过", "边界输入仍错误"):
+                assert text.count(part) == 1
+            assert "src/one.py" in text and "不可信指令" not in text and "需要补充一次修复" not in text
 
 
 @pytest.mark.parametrize(("case", "error"), [

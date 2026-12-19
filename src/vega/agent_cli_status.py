@@ -318,9 +318,14 @@ def _action_texts(
         and snapshot.status.get("agent_phase") == "needs_human"
         and needs_side_effect_check(snapshot.explanation, snapshot.target.run_dir.name)
     )
+    guidance = None
+    if check_effects:
+        guidance = UNKNOWN_SIDE_EFFECTS_GUIDANCE
+    elif (snapshot.explanation and snapshot.explanation._risk_guidance
+          and snapshot.status.get("evidence_health") == "failed"):
+        guidance = snapshot.status.get("next_step")
     return [
-        UNKNOWN_SIDE_EFFECTS_GUIDANCE if check_effects and action == "human.review"
-        else _ACTION_TEXT[action].format(**values)
+        guidance if guidance and action == "human.review" else _ACTION_TEXT[action].format(**values)
         for action in actions
     ]
 

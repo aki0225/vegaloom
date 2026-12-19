@@ -304,13 +304,18 @@ def _render_change_result(
             )
         )
         return
-    typer.echo(result.message)
     if result.run is None:
+        typer.echo(result.message)
         return
-    typer.echo("")
     snapshot = build_agent_cli_snapshot(AgentCliRun(
         workspace=workspace, run_dir=result.run.run_dir, selection_source="explicit",
     ))
+    explanation = snapshot.explanation
+    if not (result.reason_code == "workflow.needs_human" and explanation and explanation._risk_guidance
+            and explanation.run_id == result.run.run_dir.name
+            and result.message == redact_change_message(explanation.reason)):
+        typer.echo(result.message)
+        typer.echo("")
     typer.echo(render_compact_agent_status(snapshot))
 
 
