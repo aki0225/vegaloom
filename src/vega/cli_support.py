@@ -6,6 +6,7 @@ from pathlib import Path
 
 import typer
 
+from .progress import SHARED_EVENT_LABELS
 from .redaction import redact_text
 
 
@@ -23,25 +24,12 @@ _PROGRESS_STEP_LABELS = {
     "runner": "runner",
 }
 _PROGRESS_EVENT_MESSAGES = {
-    "thread_ready": "Provider Thread 已就绪",
+    **SHARED_EVENT_LABELS,
     "turn_started": "开始分析任务",
-    "waiting_user": "等待人工响应",
-    "user_response_sent": "已发送人工响应",
     "context_compacted": "已压缩会话上下文",
-    "command_started": "开始执行命令",
-    "command_completed": "命令执行完成",
-    "command_failed": "命令执行失败",
-    "file_change_started": "开始修改文件",
     "file_changed": "已应用文件修改",
-    "file_change_failed": "文件修改失败",
-    "plan_updated": "更新执行计划",
     "subagent_started": "已启动子会话",
     "subagent_updated": "子会话状态已更新",
-    "tool_started": "开始调用工具",
-    "tool_completed": "工具调用完成",
-    "tool_failed": "工具调用失败",
-    "turn_completed": "完成模型回合",
-    "turn_failed": "模型回合失败",
 }
 
 

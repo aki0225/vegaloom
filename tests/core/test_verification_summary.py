@@ -44,6 +44,30 @@ def test_empty_and_interrupted_results_remain_distinct(interruption):
         assert "later" in text
 
 
+def test_skipped_commands_keep_plan_numbers_after_timeout():
+    rows = [result("lint"), result("unit", "failed", interruption="timed_out")]
+    summary = render_verification_summary(payload(
+        rows, selected_command_count=4, interruption_status="timed_out",
+        skipped_commands=["integration", "build"],
+    ))
+
+    overview, results = summary.split("## 命令结果", 1)
+    assert "- 未执行命令数：2" in overview.splitlines()
+    assert [line for line in overview.splitlines() if "`NOT RUN`" in line] == [
+        "- 3. `NOT RUN`：`integration`",
+        "- 4. `NOT RUN`：`build`",
+    ]
+    assert [
+        line.partition("；")[0] for line in results.splitlines()
+        if line.startswith("- 结果：") or (line.startswith("### ") and "`" in line)
+    ] == [
+        "### 1. `lint`",
+        "- 结果：`PASS`",
+        "### 2. `unit`",
+        "- 结果：`TIMEOUT`",
+    ]
+
+
 def test_full_output_redacted_before_head_tail_excerpt():
     raw = '\x1b[31mapi_key="head-secret"\x1b[0m\n' + "padding\n" * 3000 + 'password="tail-secret"\nTAIL'
     output = _redact_process_output(raw, None)
