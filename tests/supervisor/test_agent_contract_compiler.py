@@ -67,6 +67,9 @@ def test_contract_compiler_enters_existing_approval_flow(
     started = runtime.start_planning(repo, goal=goal)
     proposal = _proposal(repo, task_id=started.state.task_id, goal="让示例函数返回 2")
     proposal.user_goal = goal
+    proposal.contract_proposal.non_goals = ["用户要求保留接口，不改签名"]
+    check = "核实另一入口是否复用同一实现"
+    proposal.execution_plan.work_items[0].risk_notes = [check]
     proposal.contract_proposal.authority_envelope.max_verification_retries = verification_retries
     proposal.contract_proposal.goal = "让示例函数返回 2\r\n保持接口\n验证结果"
     if goal_length is not None:
@@ -126,6 +129,8 @@ def test_contract_compiler_enters_existing_approval_flow(
     assert contract["approved"] is False
     assert contract["authority_envelope"]["max_verification_retries"] == verification_retries
     assert contract["acceptance"] == proposal.contract_proposal.acceptance
+    assert contract["non_goals"] == proposal.contract_proposal.non_goals
+    assert execution_plan["work_items"][0]["risk_notes"] == [check]
     assert contract["required_verification"] == ["python -m pytest -q"]
     assert contract["authority_envelope"]["allowed_paths"] == [
         "src/example.py",
@@ -149,7 +154,9 @@ def test_contract_compiler_enters_existing_approval_flow(
     assert approved.state.approved_contract_digest is not None
     assert run_status_payload(workspace, run_dir.name)["agent_phase"] == "ready"
 
-    assert proposal.contract_proposal.goal in validate_dispatch_artifacts(run_dir, approved.state, approved.plan)
+    dispatch = validate_dispatch_artifacts(run_dir, approved.state, approved.plan)
+    assert proposal.contract_proposal.goal in dispatch and "不改签名" in dispatch
+    assert dispatch.count(check) == 1 and check not in approved.plan.success_conditions
     brief = run_dir / "task-brief.md"
     brief.write_bytes(brief.read_bytes().replace(b"\n", b"\r\n", 1))
     with pytest.raises(ValueError, match="Task Brief 与当前 Plan"):

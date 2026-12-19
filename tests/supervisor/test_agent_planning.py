@@ -52,6 +52,8 @@ def test_planning_prompt_preserves_inputs_and_limits_investigation() -> None:
     assert all(text in prompt for text in ("task-1", "a" * 40, goal, context))
     assert "复现、跑测试、验证假设和实现细节留到执行期" in prompt
     assert "acceptance 只纳入用户要求、项目既有契约或修复直接必要的行为" in prompt
+    assert "用户或项目明确排除" in prompt and "未提及不等于禁止" in prompt
+    assert all(term in prompt for term in ("同根", "对称", "不扩权", "本项 risk_notes"))
     assert "简单修复默认一个工作项" in prompt
     assert "逐字复制下方“显式验证命令”" in prompt
     assert "无定位行号时 path、line_start、line_end 填 null" in prompt

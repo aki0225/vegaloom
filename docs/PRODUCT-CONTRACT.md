@@ -52,6 +52,11 @@ Planning Proposal；需要拆开阶段时可使用高级 `start --text`。Propos
 它不是 Approved Contract。Planner 提出的路径、命令、风险和 Work Item 只能作为编译输入；
 在 Contract Compiler 与人工批准完成前，Vega 不启动 Worker。
 
+规划提示引导 Planner 在 `non_goals` 中只列用户或项目明确排除的事项及依据，保留真实只读和禁止要求。
+未提及既非禁令也非授权。编译器不校验 `non_goals` 的语义，也不自动筛除条目，批准前须核对排除依据。
+缺陷规划依据代码或既有契约核对最相关的同根行为、条件组合或对称路径，仅纳入有据、修复直接必要且不扩权的行为。
+需执行者核实的疑点写入对应工作项的 `risk_notes`，其他猜测留在 `hypotheses`。假设不构成禁令或验收要求。
+
 授权和项目预算允许且未明确禁止时，新规划默认建议每项预留一次验证重试（`max_verification_retries=1`）。
 首审和 N 次返修共需 N+1 轮审查。同一候选补验消耗一次验证重试和一轮独立审查，不占返修次数，
 因此预留这次补验时建议 `max_review_rounds` 至少为 N+2。仅重跑全套固定验证不能补足缺失的验收证据。

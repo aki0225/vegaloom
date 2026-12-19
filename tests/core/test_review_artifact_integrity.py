@@ -132,6 +132,7 @@ def test_review_evidence_binds_all_reviewer_inputs(tmp_path: Path) -> None:
     assert "缺实测的行为" in runner.prompts[0] and "可观察预期" in runner.prompts[0]
     assert "基线可用行为" in runner.prompts[0]
     assert "非目标和风险提示不能新增验收" in runner.prompts[0]
+    assert "假设不构成禁令或验收" in runner.prompts[0]
     assert "Worker 或宿主自述不得当成控制器验证事实" in runner.prompts[0]
     assert "不证明命令已执行或通过" in runner.prompts[0]
     assert '"reviewed_files"' in runner.prompts[0]
