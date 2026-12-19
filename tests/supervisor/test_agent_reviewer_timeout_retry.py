@@ -759,7 +759,7 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
         payload["records"][0]["result"] = "预期帮助文本，实得空白 token=x"
     path.write_text(json.dumps(payload), encoding="utf-8")
     if case == "bad":
-        path.write_text('{"records":[]}', encoding="utf-8")
+        path.write_text(json.dumps(payload)[:-1] + ', "counterexample": true, "counterexample": false}', encoding="utf-8")
     if case == "candidate_drift":
         from vega.agent_runtime_support import bound_repo
         (bound_repo(pending.run_dir) / "src/one.py").write_text("value = 99\n", encoding="utf-8")
@@ -847,6 +847,9 @@ def test_acceptance_submission_rechecks_candidate_without_worker(
         if case == "bad":
             with pytest.raises(OSError):
                 driver.change(run=pending.run_dir.name, acceptance_file=Path("acceptance-input/missing.json"))
+            with pytest.raises(ValueError, match="验收 JSON 无效"):
+                driver.change(run=pending.run_dir.name, acceptance_file=Path("acceptance-input/checks.json"))
+            path.write_text('{"records":[]}', encoding="utf-8")
         with pytest.raises((ValueError, OSError)):
             driver.change(run=pending.run_dir.name, acceptance_file=Path("acceptance-input/checks.json"))
         after = {p.relative_to(pending.run_dir): p.read_bytes() for p in pending.run_dir.rglob("*") if p.is_file()}
@@ -1060,6 +1063,31 @@ def test_multi_item_acceptance_retry_preserves_pending_item(
         assert "untrusted_host_acceptance_statement" in final
         machine = json.loads(final.split("## 已绑定机器证据\n```json\n")[1].split("\n```")[0])
         assert machine["candidate_sha"] == candidate and "HOST_CHECK_42" not in str(machine)
+
+
+def test_read_submission_requires_unique_object_keys(tmp_path: Path):
+    from vega.acceptance_submission import read_submission
+
+    path = Path("acceptance/checks.json")
+    target = tmp_path / path
+    target.parent.mkdir()
+    sha = "a" * 40
+    record = dict(check="检查 source", action="操作", result="结果 counterexample", uncovered="无", source="host_observation")
+    raw = json.dumps(dict(run_id="run", candidate_sha=sha, records=[record, record]), ensure_ascii=False, indent=2)
+    target.write_text(raw, encoding="utf-8")
+    assert json.loads(read_submission(tmp_path, path, "run", sha))["records"] == [record, record]
+    for invalid in (
+        raw.replace('"source":', '"source": "worker_report", "source":', 1),
+        raw.replace('"source":', r'"s\u006furce": "host_observation", "source":', 1),
+        raw[:-1] + r', "counterexample": true, "counter\u0065xample": false}',
+        raw[:-1] + ', "counterexample": 0}',
+        raw.replace("操作", r"\ud800"),
+        "[" * 1500 + "]" * 1500,
+    ):
+        target.write_text(invalid, encoding="utf-8")
+        with pytest.raises(ValueError, match="验收 JSON 无效") as error:
+            read_submission(tmp_path, path, "run", sha)
+        assert "worker_report" not in str(error.value)
 
 
 def test_acceptance_submission_uses_git_object_id_formats():
