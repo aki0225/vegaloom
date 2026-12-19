@@ -16,7 +16,24 @@ from .run_utils import _is_link_or_reparse
 
 PROGRESS_ARTIFACT = "progress.jsonl"
 PROGRESS_VERSION = 2
+SHARED_EVENT_LABELS = {
+    "thread_ready": "Provider Thread 已就绪",
+    "waiting_user": "等待人工响应",
+    "user_response_sent": "已发送人工响应",
+    "command_started": "开始执行命令",
+    "command_completed": "命令执行完成",
+    "command_failed": "命令执行失败",
+    "file_change_started": "开始修改文件",
+    "file_change_failed": "文件修改失败",
+    "plan_updated": "更新执行计划",
+    "tool_started": "开始调用工具",
+    "tool_completed": "工具调用完成",
+    "tool_failed": "工具调用失败",
+    "turn_completed": "完成模型回合",
+    "turn_failed": "模型回合失败",
+}
 _EVENT_LABELS = {
+    **SHARED_EVENT_LABELS,
     "started": "已启动",
     "checkpoint_planned": "已生成 checkpoint 计划",
     "checkpoint_dispatching": "正在调度 checkpoint",
@@ -28,19 +45,8 @@ _EVENT_LABELS = {
     "checkpoint_blocked": "checkpoint 已交还人工",
     "running": "运行中",
     "turn_started": "开始模型回合",
-    "turn_completed": "完成模型回合",
-    "turn_failed": "模型回合失败",
-    "thread_ready": "Provider Thread 已就绪",
-    "waiting_user": "等待人工响应",
-    "user_response_sent": "已发送人工响应",
     "context_compacted": "Provider 已压缩上下文",
-    "command_started": "开始执行命令",
-    "command_completed": "命令执行完成",
-    "command_failed": "命令执行失败",
-    "file_change_started": "开始修改文件",
     "file_changed": "完成文件修改",
-    "file_change_failed": "文件修改失败",
-    "plan_updated": "更新执行计划",
     "subagent_started": "子会话已启动",
     "subagent_updated": "子会话已更新",
     "supervisor_next": "Supervisor 选择 next",
@@ -70,9 +76,6 @@ _EVENT_LABELS = {
     "review_task_blocked": "Review Queue 任务已阻断",
     "review_queue_completed": "Review Queue 已完成",
     "review_queue_blocked": "Review Queue 已交还人工",
-    "tool_started": "开始调用工具",
-    "tool_completed": "工具调用完成",
-    "tool_failed": "工具调用失败",
     "run_finished": "运行已结束",
 }
 _SAFE_STEPS = frozenset(
