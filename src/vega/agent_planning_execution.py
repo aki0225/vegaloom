@@ -112,8 +112,8 @@ def build_planning_prompt(
                 "command 逐字引用实际只读命令并附短摘要，无定位行号时 path、line_start、line_end 填 null。"
                 "避免长命令和粘贴输出，调查不证明验证通过。",
                 "- acceptance 只纳入用户要求、项目既有契约或修复直接必要的行为，保留明确的边界场景、算法和不变量。"
-                "额外极值、猜测或理想化扩展写入 hypotheses 或 risk_notes，实施范围和预算限于实际所需且获准的边界。"
-                "non_goals 只列明确排除的实施范围，保留真实只读要求，勿将本轮调查限制写进实施合同。",
+                "修复缺陷时据代码或契约核对最相关的同根行为、条件组合或对称路径，只纳入有依据、直接必要且不扩权的行为。",
+                "- non_goals 只列用户或项目明确排除的事项并注明依据，保留只读和禁令。未提及不等于禁止或授权，调查限制不写入实施合同。",
                 *([f"- 缺陷修复先核对覆盖。若缺回归且用户、规则和预算允许，将 `{regression}` 与生产文件"
                    "同列入 authority_envelope.allowed_paths 和同一项 likely_files，保留覆盖它的登记验证。"
                    "acceptance 写出能暴露缺陷的最小输入、可观察预期及相邻保持。只追加新例，不改已有测试。"]
@@ -123,13 +123,13 @@ def build_planning_prompt(
                 "- verification_suggestions、每个 Work Item 的 verification 和 "
                 "additional_check_suggestions 只能逐字复制下方“显式验证命令”，不得删减、弱化或添加解释。"
                 "未登记命令会被拒绝。",
-                "- authorized_risk_reviews 填空数组，由 Contract Compiler 根据候选路径和 risk.required_reviews 确定风险 ID。"
-                "语义风险写入 Work Item 的 risk_notes。",
+                "- authorized_risk_reviews 填空数组，由编译器按候选路径和 risk.required_reviews 确定。"
+                "语义风险及需执行者在授权内核实的疑点写入本项 risk_notes。",
                 "- 授权和项目预算允许且未明确禁止时，默认建议 max_verification_retries=1，保留显式 0。"
                 "每项首审加 N 次返修需 N+1 轮审查。同一候选补验另计一轮独立审查，不占返修次数，"
                 "预留这次补验时 max_review_rounds 至少为 N+2。不得仅重复全套验证充当补验。",
-                "- 核对目标、非目标、验收与工作项一致。unresolved_questions 只写阻止合同成立、须人工裁决的冲突或取舍。"
-                "其余待验证事项、未知环境或可采用 fail-closed 默认值的情况写入 hypotheses 或 risk_notes。",
+                "- 核对目标、非目标、验收与工作项一致，范围和预算限于必要且获准部分。"
+                "unresolved_questions 只写阻碍合同成立、须人工裁决的冲突或取舍。其余假设、未知环境等记入 hypotheses，不作验收或禁令。",
                 "",
                 project_context.rstrip(),
                 "",
