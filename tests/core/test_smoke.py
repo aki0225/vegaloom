@@ -1817,6 +1817,9 @@ def test_adapters_init_codex_writes_vega_skills(tmp_path, monkeypatch) -> None:
     assert "counterexample" in agent_skill_text and "相邻对照" in agent_skill_text
     assert "漏修" in agent_skill_text and "同时发生" in agent_skill_text
     assert "无法确定预期" in agent_skill_text
+    assert "workspace_current" in agent_skill_text and "分批" in agent_skill_text
+    assert "status.verification" in agent_skill_text and "累计清单" in agent_skill_text
+    assert "必要实测齐全" in agent_skill_text
     assert "完整已批准合同" in agent_skill_text and "实际导入" in agent_skill_text
     assert "逐项核对全部必要缺口和已知返修场景" in agent_skill_text
     assert "不能拆命令规避权限" in agent_skill_text

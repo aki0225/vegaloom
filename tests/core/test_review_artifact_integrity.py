@@ -129,6 +129,7 @@ def test_review_evidence_binds_all_reviewer_inputs(tmp_path: Path) -> None:
     assert "可复核的触发条件、实得与预期" in runner.prompts[0]
     assert "缺必要实测不得 approve" in runner.prompts[0]
     assert "已覆盖无需另附日志" in runner.prompts[0]
+    assert "缺实测的行为" in runner.prompts[0] and "可观察预期" in runner.prompts[0]
     assert "基线可用行为" in runner.prompts[0]
     assert "非目标和风险提示不能新增验收" in runner.prompts[0]
     assert "Worker 或宿主自述不得当成控制器验证事实" in runner.prompts[0]
