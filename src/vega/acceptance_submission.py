@@ -50,6 +50,13 @@ class AcceptanceSubmission(BaseModel):
         return self
 
 
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("验收 JSON 对象含重复键")
+    return obj
+
+
 def read_submission(
     workspace: Path, path: Path, run_id: str, candidate_sha: str, *, required: tuple[str, ...] = (),
 ) -> str:
@@ -70,10 +77,11 @@ def read_submission(
     if len(content) > 32768:
         raise ValueError("验收输入超过 32768 字节")
     try:
-        submission = AcceptanceSubmission.model_validate_json(content, context={"required": required})
-    except ValueError as exc:
+        data = json.loads(content.decode("utf-8"), object_pairs_hook=_unique_object)
+        submission = AcceptanceSubmission.model_validate(data, context={"required": required})
+    except (ValueError, RecursionError):
         # 不把 Pydantic 的 input_value 原文暴露到错误或进度流。
-        raise ValueError("验收 JSON 无效：核对绑定、1..4 条记录及反例复测来源和 rechecks") from exc
+        raise ValueError("验收 JSON 无效：检查重复键，核对绑定、1..4 条记录及反例复测来源和 rechecks") from None
     if submission.run_id != run_id or submission.candidate_sha != candidate_sha:
         raise ValueError("验收记录的 Run/Candidate 绑定不匹配")
     from .agent_change_presentation import redact_change_message
