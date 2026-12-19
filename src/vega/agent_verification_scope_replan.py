@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import shlex
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -26,6 +25,7 @@ from .project_config import load_project_config
 from .provider_session import load_provider_sessions
 from .risk_review import match_required_reviews
 from .scope_path_matching import matching_patterns, scope_paths_are_case_insensitive
+from .verification_shell import pytest_arguments
 
 
 _FILE_ARGUMENT = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.py\Z")
@@ -35,26 +35,8 @@ _VALUE_FLAGS = {"-k", "-m", "-o", "--override-ini", "--timeout", "--timeout-meth
                 "--basetemp", "--maxfail", "--tb"}
 
 
-def _pytest_arguments(command: str) -> list[str]:
-    # 只识别明确的 pytest 调用；未知选项或 shell 语法整条跳过，不猜测读取参数的含义。
-    if any(char in command for char in "$`;&|<>\\\r\n'%!^()"):
-        return []
-    try:
-        args = shlex.split(command)
-    except ValueError:
-        return []
-    if args[:1] == ["pytest"]:
-        return args[1:]
-    if args and args[0] in {"python", "python3"}:
-        for flags in ((), ("-I",), ("-B",), ("-I", "-B"), ("-B", "-I")):
-            prefix = [args[0], *flags, "-m", "pytest"]
-            if args[:len(prefix)] == prefix:
-                return args[len(prefix):]
-    return []
-
-
 def _pytest_files(command: str) -> set[str]:
-    args = _pytest_arguments(command)
+    args = pytest_arguments(command)
     paths: set[str] = set()
     index = 0
     while index < len(args):

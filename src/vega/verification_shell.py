@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Literal
@@ -12,6 +13,24 @@ VERIFICATION_TEMP_ENV = "VEGA_VERIFICATION_TEMP"
 VERIFICATION_TEMP_ROOT = Path(".tmp") / "vega-verification"
 VEGA_VERIFICATION_PLACEHOLDER_PATTERN = re.compile(r"\{\{vega_[^{}\r\n]*\}\}")
 VerificationShellKind = Literal["cmd", "posix-sh"]
+
+
+def pytest_arguments(command: str) -> list[str]:
+    # 只识别明确的 pytest 调用；未知选项或 shell 语法整条跳过，不猜测读取参数的含义。
+    if any(char in command for char in "$`;&|<>\\\r\n'%!^()"):
+        return []
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return []
+    if args[:1] == ["pytest"]:
+        return args[1:]
+    if args and args[0] in {"python", "python3"}:
+        for flags in ((), ("-I",), ("-B",), ("-I", "-B"), ("-B", "-I")):
+            prefix = [args[0], *flags, "-m", "pytest"]
+            if args[:len(prefix)] == prefix:
+                return args[len(prefix):]
+    return []
 
 
 def find_unknown_verification_placeholders(command: str) -> list[str]:

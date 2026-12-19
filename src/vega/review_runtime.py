@@ -22,9 +22,8 @@ from .project_config import (
     ProjectConfig,
     load_project_config,
     project_policy_snapshot,
-    render_project_config_summary,
 )
-from .project_context import render_project_context
+from .project_context import configured_project_context
 from .project_knowledge import load_project_knowledge
 from .project_profile import build_project_profile
 from .prompt_metrics import (
@@ -684,11 +683,7 @@ def collect_review_inputs(
         tracked_only=True,
         tracked_revision=current_snapshot.head_sha,
     )
-    project_context = render_project_context(
-        profile,
-        knowledge,
-        render_project_config_summary(config),
-    )
+    project_context = configured_project_context(profile, knowledge, config)
     source_brief, source_brief_truncated = _truncate_with_status(source_brief)
     reflection, reflection_truncated = _truncate_with_status(reflection)
     diff_summary, diff_summary_truncated = _truncate_with_status(diff_summary)

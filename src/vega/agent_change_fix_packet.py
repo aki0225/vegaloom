@@ -269,7 +269,7 @@ def render_fix_packet(packet: ChangeFixPacket) -> str:
         if advice and advice not in (title, evidence) and advice not in suggestions:
             lines.append(f"  技术建议：{advice}")
             suggestions.add(advice)
-    if not required:
+    if not required and packet.required_actions != [packet.reason]:
         lines.extend(["", "### 必须处理", *[f"- {finding_line(item)}" for item in packet.required_actions]])
     lines.extend(
         [

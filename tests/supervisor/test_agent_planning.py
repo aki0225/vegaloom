@@ -174,6 +174,13 @@ def test_planning_runner_publishes_proposal_without_starting_worker(
     tmp_path: Path,
 ) -> None:
     repo = _repo(tmp_path / "repo")
+    command = "python -m pytest tests/test_example.py"
+    (repo / ".vega.yaml").write_text(
+        f"scope:\n  allowed_paths: [src/**, tests/test_example.py]\nverification:\n  commands: [{command}]\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".vega.yaml")
+    _git(repo, "commit", "-m", "登记测试位置")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     started = SupervisorAgentRuntime(workspace).start_planning(
@@ -185,11 +192,11 @@ def test_planning_runner_publishes_proposal_without_starting_worker(
     fake_secret = "sk-" + "synthetic-token-for-fixture"
     proposal.hypotheses.append(f"测试值 {fake_secret}")
 
-    result = PlanningProposalRunner(
-        workspace,
-        runner=_StaticRunner(proposal.model_dump_json()),
-    ).run(started.run_dir.name, timeout_seconds=60)
-
+    runner = _StaticRunner(proposal.model_dump_json())
+    result = PlanningProposalRunner(workspace, runner=runner).run(started.run_dir.name, timeout_seconds=60)
+    assert runner.prompt.count(command) == 1
+    assert "`tests/test_example.py` 与生产文件" in runner.prompt
+    assert "可观察预期及相邻保持" in runner.prompt
     assert result.state.phase == "planning"
     assert result.state.active_child_run is None
     assert result.state.active_candidate_sha is None
@@ -806,6 +813,7 @@ class _StaticRunner:
         execution_context=None,
     ) -> RunnerResult:
         assert prompt
+        self.prompt = prompt
         assert repo_path.is_dir()
         assert sandbox == "read-only"
         assert timeout_seconds == 60
