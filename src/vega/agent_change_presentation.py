@@ -65,9 +65,9 @@ class ChangeDriverResult:
                 message = UNKNOWN_SIDE_EFFECTS_GUIDANCE
             elif (explanation and explanation.run_id == run.state.run_id
                   and explanation.phase == "needs_human" and explanation.source == "decision"
-                  and explanation.reason_code == "gate.risk.blocked" and "human.review" in explanation.safe_actions
-                  and explanation._risk_guidance):
-                message = f"{message} {explanation._risk_guidance}"
+                  and explanation.reason_code in {"gate.risk.blocked", "budget.automatic_repair_exhausted"}
+                  and "human.review" in explanation.safe_actions and explanation._risk_guidance):
+                message = explanation.reason
         candidate_sha = None
         facts: tuple[str, ...] = ()
         evidence_refs: tuple[str, ...] = ()

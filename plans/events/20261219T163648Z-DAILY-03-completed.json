@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "event_id": "20261219T163648Z-DAILY-03-completed",
+  "plan_id": "vega-agent-evolution",
+  "item_id": "DAILY-03",
+  "transition": "completed",
+  "recorded_at": "2026-12-19T16:36:48Z",
+  "summary": "显式模拟授权下的高风险范围内返修与交还人工机制已验收。真实候选未交付。pr-ci 为合并前必过门禁，尚未确认通过，事件合入主线后才生效。",
+  "evidence": {
+    "pull_requests": [],
+    "commits": [],
+    "checks": [
+      "affected-tests",
+      "architecture-growth",
+      "repository-hygiene",
+      "plan-state",
+      "daily-session-acceptance",
+      "pr-ci"
+    ],
+    "artifacts": [
+      "docs/DAILY-03-ACCEPTANCE.md",
+      "tests/supervisor/test_agent_change_run.py",
+      "tests/supervisor/test_agent_core_observation.py"
+    ]
+  }
+}

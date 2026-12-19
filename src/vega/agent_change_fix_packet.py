@@ -21,7 +21,7 @@ from .agent_checkpoint_history import (
 )
 from .agent_run_status import latest_dispatch_binding
 from .redaction import write_redacted_json_once
-from .review_contract import ReviewFinding
+from .review_contract import ReviewFinding, ReviewVerdict
 from .run_utils import resolve_run_dir
 from .verification_summary import bounded_output
 
@@ -329,23 +329,21 @@ def _load_bound_finish(
     return child_ref, finish, finish_sha256
 
 
-def _finish_findings(finish: dict[str, object]) -> list[ReviewFinding]:
-    first_screen = finish.get("first_screen")
-    review = (
-        first_screen.get("review")
-        if isinstance(first_screen, dict)
-        else None
-    )
-    values = review.get("findings") if isinstance(review, dict) else None
-    if not isinstance(values, list):
+def _finish_findings(finish: dict[str, object], *, required: bool) -> list[ReviewFinding]:
+    # 首屏仅供展示；无独审的验证失败可以没有结论。
+    latest = finish.get("latest_verdict")
+    if latest is None and not required:
         return []
-    findings: list[ReviewFinding] = []
-    for value in values:
-        try:
-            findings.append(ReviewFinding.model_validate(value))
-        except ValidationError as exc:
-            raise ValueError("Finish 中的 Reviewer finding 无法解析") from exc
-    return findings
+    try:
+        verdict = ReviewVerdict.model_validate(latest, strict=True)
+    except ValidationError:
+        raise ValueError("Finish 最新审查结论无法解析") from None
+    history = finish.get("review_verdicts")
+    if not isinstance(history, list) or history[-1:] != [latest]:
+        raise ValueError("Finish 最新审查结论与历史不一致")
+    if required and verdict.verdict != "request_changes":
+        raise ValueError("Finish 缺少要求修复的审查结论")
+    return verdict.findings
 
 
 def _observation_findings(
@@ -353,8 +351,9 @@ def _observation_findings(
     observation: AgentObservation,
     finish: dict[str, object],
 ) -> list[ReviewFinding]:
-    findings = _finish_findings(finish)
-    for ref in _integration_review_refs(observation):
+    refs = _integration_review_refs(observation)
+    findings = _finish_findings(finish, required=observation.review == "failed" and not refs)
+    for ref in refs:
         path = run_dir / ref
         expected = observation.evidence_sha256.get(ref)
         try:

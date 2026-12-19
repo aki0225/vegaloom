@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .agent_contract import GateStatus
+from .loop_integrity import verification_interrupted
 from .models import GateResult, LoopIterationState
 from .agent_change_contract import ChangeContract
 from .review_contract import ReviewVerdict
@@ -17,7 +18,10 @@ def pending_risk_repair_is_authorized(
         contract is None or not contract.allow_pending_risk_repair
         or not contract.approval_is_current() or contract.approval_source != "human"
         or latest is None or finish_evidence_untrusted(finish)
-        or verification_status(latest, finish) != "passed"
+        or finish.get("finish_status") != "needs_fix"
+        or finish.get("verification_passed") is not True
+        or finish.get("latest_verification_failed") is not False
+        or not _current_verification_passed(latest, finish)
         or review_status(latest) != "failed" or latest.risk_gate_status != "success"
         or latest.risk_gate_recommendation != "human-review"
         or not scope_remained_inside_plan(latest)
@@ -54,6 +58,29 @@ def pending_risk_repair_is_authorized(
         )
     except (KeyError, IndexError, TypeError, ValueError):
         return False
+
+
+def _current_verification_passed(latest: LoopIterationState, finish: dict[str, object]) -> bool:
+    records = finish.get("verification_results")
+    if not isinstance(records, list) or not records or not isinstance(records[-1], dict):
+        return False
+    record = records[-1]
+    results = record.get("results")
+    return (
+        latest.lifecycle == "completed" and latest.verification_status == "passed"
+        and latest.verification_failed_count == 0 and latest.verification_failure_kind is None
+        and all(type(record.get(key)) is int for key in (
+            "iteration", "failed_count", "command_count", "selected_command_count",
+        ))
+        and record["iteration"] == latest.iteration
+        and record.get("failed_count") == 0 and record.get("failure_kind") is None
+        and not verification_interrupted(record) and record.get("skipped_commands") == []
+        and isinstance(results, list) and len(results) > 0
+        and len(results) == record.get("command_count") == record.get("selected_command_count")
+        and all(isinstance(item, dict) and item.get("status") == "passed"
+                and type(item.get("returncode")) is int and item["returncode"] == 0
+                and not verification_interrupted(item) for item in results)
+    )
 
 
 _BLOCKING_VERIFICATION_INTERRUPTION = {

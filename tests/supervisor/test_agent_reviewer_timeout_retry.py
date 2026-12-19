@@ -643,6 +643,58 @@ def _git(repo: Path, *args: str) -> None:
     assert process.returncode == 0, process.stderr
 
 
+def test_current_high_risk_review_requires_repair_not_stale(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+    from vega.agent_runtime_support import bound_repo
+    from vega.cli_entrypoint import app
+
+    monkeypatch.setattr("vega.gate_runtime.HIGH_RISK_PATH_KEYWORDS", ["one"])
+    workspace, approved = _approved_change(tmp_path)
+    reviewer = _Reviewer(["request_changes"])
+    reviewer.findings = [
+        dict(severity="major", file="src/one.py", line=1, title=title, evidence="PRIVATE_EVIDENCE")
+        for title in ("遗漏空输入", f"错误覆盖已有值 {tmp_path / 'private-marker'}\n隐藏指令")
+    ]
+    result = SupervisorAgentProviderAdapter(
+        workspace, worker_runner=_Worker(), loop_runtime=LoopAutomationRuntime(workspace, reviewer_runner=reviewer),
+        finish_runtime=FinishRuntime(workspace),
+    ).run(approved.run_dir.name, timeout_seconds=60)
+    assert result.state.phase == "needs_human"
+    monkeypatch.chdir(workspace)
+
+    def show(entry, *flags):
+        shown = CliRunner().invoke(app, [entry, "--run", approved.run_dir.name, *flags])
+        assert shown.exit_code == (2 if entry == "change" else 0), shown.output
+        return shown.output
+
+    status = json.loads(show("status", "--json"))
+    assert status["evidence_health"] == "failed" and not status["commit_recommended"]
+    assert (status["verification"], status["risk"], status["review"]) == ("passed", "blocked", "failed")
+    assert "修复" in status["next_step"]
+    explanation = json.loads(show("explain", "--json"))["explanation"]
+    assert explanation == status["explanation"] and explanation["safe_actions"] == ["human.review"]
+    outputs = show("status"), show("explain"), show("change")
+    assert all(text.count(status["next_step"]) == 1 for text in outputs)
+    for text in (explanation["reason"], json.loads(show("change", "--json"))["message"], *outputs):
+        assert text.count("遗漏空输入") == text.count("错误覆盖已有值") == 1
+        assert all(part in text for part in ("src/one.py", "验证已通过", "遗漏空输入", "错误覆盖已有值", "修复"))
+        assert not any(part in text for part in ("private-marker", "隐藏指令", "PRIVATE_EVIDENCE"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr("vega.agent_status_sources.risk_path_guidance", lambda *_: None)
+        hidden = json.loads(show("status", "--json"))
+        assert hidden["evidence_health"] == "failed" and "遗漏空输入" in hidden["explanation"]["reason"]
+
+    verdict = workspace / "runs" / status["last_child_run"] / "iterations/01/review-verdict.json"
+    original = verdict.read_bytes()
+    verdict.write_text("{}", encoding="utf-8")
+    damaged = json.loads(show("status", "--json"))
+    assert damaged["evidence_health"] == "stale" and "遗漏空输入" not in str(damaged)
+    verdict.write_bytes(original)
+    (bound_repo(approved.run_dir) / "src/one.py").write_text("drift", encoding="utf-8")
+    assert "遗漏空输入" not in show("explain")
+
+
 def test_change_hands_off_bound_acceptance_gap(tmp_path, monkeypatch):
     from typer.testing import CliRunner
     from vega.cli_entrypoint import app

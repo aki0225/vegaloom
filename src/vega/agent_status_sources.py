@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 from datetime import UTC, datetime
 
@@ -134,29 +135,92 @@ def risk_path_guidance(finish: dict, observation: AgentObservation) -> str | Non
                 or not gate.recommendation == latest.risk_gate_recommendation == "human-review"
                 or sorted(gate.changed_files) != sorted(observation.changed_files)):
             return None
-        hit, = (r for r in gate.reasons if r.code == "high_risk_paths")
-        paths = hit.evidence.split(", ")
-        if (hit.severity != "high" or len(paths) > 8 or len(set(paths)) != len(paths)
-                or len(hit.evidence) > 512 or redact_text(hit.evidence) != hit.evidence
-                or any("," in name for name in gate.changed_files)
-                or any(gate.changed_files.count(p) != 1 or is_sensitive_path(p)
-                       or not re.fullmatch(r"(?:[\w-][\w.-]*/)*[\w-][\w.-]*", p) for p in paths)):
-            return None
+        paths = _risk_paths(gate)
     except (KeyError, IndexError, TypeError, ValueError):
         return None
     more = "（可能还有其他命中）" if len(paths) == 8 else ""
     check = "，尤其检查安全测试的断言是否削弱了原有覆盖" if any(p.startswith("tests/security/") for p in paths) else ""
-    return f"命中高风险路径：{hit.evidence}{more}。请人工核对改动及影响范围{check}。"
+    return f"命中高风险路径：{', '.join(paths)}{more}。请人工核对改动及影响范围{check}。"
+
+
+def _risk_paths(gate: GateResult) -> list[str]:
+    paths = list(dict.fromkeys(p for review in gate.required_reviews for p in review.matched_files))
+    hits = [r for r in gate.reasons if r.code == "high_risk_paths"]
+    if hits:
+        hit, = hits
+        if hit.severity != "high":
+            raise ValueError("风险级别不符")
+        extra = hit.evidence.split(", ")
+        if len(set(extra)) != len(extra):
+            raise ValueError("风险路径重复")
+        paths.extend(p for p in extra if p not in paths)
+    text = ", ".join(paths)
+    if (not paths or len(paths) > 8
+            or len(text) > 512 or redact_text(text) != text
+            or any("," in name for name in gate.changed_files)
+            or any(gate.changed_files.count(p) != 1 or is_sensitive_path(p)
+                   or not re.fullmatch(r"(?:[\w-][\w.-]*/)*[\w-][\w.-]*", p) for p in paths)):
+        raise ValueError("无法安全展示风险路径")
+    return paths
+
+
+def current_repair_evidence(
+    run_dir: Path, state: AgentState, plan: AgentPlan, observation: AgentObservation,
+    child_dir: Path, finish: dict,
+) -> CoreFinishEvidence | None:
+    """只展示与当前未接受候选绑定的修复意见，不复用为成功结论。"""
+    from .agent_core_recheck import _fresh_core_finish, _require_same_core_artifacts
+    from .acceptance_submission import review_titles
+    from .review_contract import ReviewVerdict
+    from .agent_git_candidate import validate_candidate_binding
+
+    if (state.phase != "needs_human" or state.execution_protocol != 2
+            or observation.review != "failed" or observation.reviewer_runner_status != "success"
+            or observation.core_evidence != "passed" or observation.verification != "passed"
+            or observation.risk != "blocked" or observation.external_side_effects != "none"):
+        return None
+    try:
+        context = load_change_run_context(run_dir, state, plan, load_run_metadata(run_dir))
+        ref = f"candidates/{observation.operation_id}.json"
+        if context is None or ref not in observation.evidence_refs:
+            return None
+        candidate = load_candidate_artifact(run_dir, ref)
+        if (candidate.candidate_sha != state.active_candidate_sha
+                or candidate.parent_sha != state.accepted_checkpoint_sha
+                or sorted(candidate.changed_files) != sorted(observation.changed_files)):
+            return None
+        validate_candidate_binding(context.worktree, candidate=candidate, contract=context.contract,
+                                   execution_plan=context.execution_plan)
+        child, current = _fresh_core_finish(run_dir.parent.parent, context.worktree.worktree_path, child_dir)
+        _require_same_core_artifacts(finish, current)
+        if (child.initial_head_sha != candidate.candidate_sha or current["finish_status"] != "needs_fix"
+                or current["latest_verdict"] != finish["latest_verdict"]):
+            return None
+        review = ReviewVerdict.model_validate(current["latest_verdict"], strict=True)
+        if review.verdict != "request_changes":
+            return None
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
+        return None
+    paths = risk_path_guidance(finish, observation) or "风险门禁要求人工复核。"
+    titles = review_titles(review)
+    detail = "固定验证已通过，独立审查要求修复"
+    issues = "（审查标题，仅供核对）：" + "；".join(titles) if titles else ""
+    return CoreFinishEvidence(label="核心完成", status="failed", detail=detail + "。",
+                              guidance=f"{paths}{detail}{issues}。")
 
 
 def current_risk_guidance(decision: AgentDecision, card: AgentStatusCard | None) -> str | None:
-    if (decision.reason_code != "gate.risk.blocked" or decision.selected_action != "human"
-            or not card or card.phase != "needs_human" or card.workspace_current is not True
-            or card.evidence_health != "passed" or card.verification != "passed" or card.risk != "blocked"
+    if (not card or decision.selected_action != "human"
+            or card.phase != "needs_human" or card.workspace_current is not True
+            or card.evidence_health not in {"passed", "failed"} or card.verification != "passed" or card.risk != "blocked"
             or card.integrity_warning):
         return None
+    if decision.reason_code != "gate.risk.blocked" and not (
+        decision.reason_code == "budget.automatic_repair_exhausted" and card.evidence_health == "failed"
+    ):
+        return None
     core = [item for item in card.supervisor_evidence if isinstance(item, CoreFinishEvidence)]
-    return core[0].guidance if len(core) == 1 else None
+    return core[0].guidance if len(core) == 1 and core[0].status == card.evidence_health else None
 
 
 def explanation_detail(status: dict, fallback: str) -> str:

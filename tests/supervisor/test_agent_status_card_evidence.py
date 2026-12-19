@@ -76,7 +76,7 @@ def test_supervisor_evidence_requires_bound_success_artifacts(tmp_path: Path) ->
 
 @pytest.mark.parametrize("case", [
     "current", "security", "limit", "old", "duplicate", "foreign", "control", "sensitive",
-    "stale", "tamper", "bool_round", "bool_count", "empty",
+    "stale", "tamper", "bool_round", "bool_count", "empty", "required", "mixed", "foreign_required",
 ])
 def test_risk_guidance_requires_bound_current_paths(tmp_path: Path, case: str) -> None:
     run_dir = _run_dir(tmp_path)
@@ -92,6 +92,12 @@ def test_risk_guidance_requires_bound_current_paths(tmp_path: Path, case: str) -
     reason = dict(code="high_risk_paths", severity="high", message="不可信原文", evidence=hit)
     gate = dict(risk="high", recommendation="human-review", reasons=[reason] * (2 if case == "duplicate" else 1),
                 changed_files=files[::-1])
+    if case in {"required", "mixed", "foreign_required"}:
+        if case != "mixed":
+            gate["reasons"] = []
+        gate["required_reviews"] = [dict(id="policy", label="权限", matched_files=[
+            "other.py" if case == "foreign_required" else path,
+        ])]
     source = "" if case == "empty" else "reflect"
     iteration = dict(iteration=True if case == "bool_round" else 1, verification_status="passed",
                      reflect_run=source, risk_gate_source_run=source, risk_gate_status="success",
@@ -124,7 +130,7 @@ def test_risk_guidance_requires_bound_current_paths(tmp_path: Path, case: str) -
     result = attention()
     assert result.exit_code == 2 and result.reason_code == "workflow.needs_human"
     assert explanation.reason.startswith("原告警") and result.safe_actions == ("human.review",)
-    if case in {"current", "security", "limit"}:
+    if case in {"current", "security", "limit", "required", "mixed"}:
         assert path in explanation.reason and path in result.message and "人工核对" in result.message
         assert ("断言" in result.message) == (case != "current")
         assert ("可能还有" in result.message) == (case == "limit")
