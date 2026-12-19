@@ -347,18 +347,20 @@ class SupervisorAgentProviderAdapter:
         prompt += (
             "\n\n## 实现与验证交接\n"
             f"本轮总时限 {prepared.timeout_seconds} 秒（含调查、实现和自检）。"
-            "围绕批准行为做最小复现，避免无关探索。完成任务指定自检和必要验收，预留时间返回结构化结果。"
-            "控制器独立执行全部固定验证后送审，除任务明确要求外无需重复全套。"
-            "仅限单 Writer，不得派生子代理。项目强制子角色时用 blocked 报告规则位置和冲突，"
+            "按批准行为做最小复现、指定自检和必要验收，预留时间返回结构化结果。"
+            "固定验证由控制器全跑，未明确要求勿重复整套。"
+            "单 Writer 不得派生子代理。强制子角色时用 blocked 报告规则位置和冲突，"
             "不得自行改成 inline 或让只读 Reviewer 代做可写检查。"
             "acceptance_refs 限批准范围内已有 md/txt/log/json（path、原文 sha256，最多4份、每份4096字节）。"
             "不得传凭据、完整聊天或推理，不得为此写 Run 或扩大范围。"
-            "只读检查测试工具，缺失时由控制器执行已登记的准备命令。"
+            "工具只读检查，缺失由控制器按登记准备。"
             "禁止自行安装或重建依赖（含离线），不得为准备环境修改依赖清单、锁文件或验证策略。"
-            "代码已完成、仅测试工具或依赖不可用时用 claimed_status=completed 交付验证。"
-            "在 tests_claimed 如实列出失败或未运行的命令及原因，无法验收时如实报告缺口。"
+            "代码完成仅缺工具或依赖时用 claimed_status=completed。"
+            "tests_claimed 列出失败或未跑命令及原因，无法验收时如实报告缺口。"
             "代码未完成、需扩大授权或有未知外部副作用时用 blocked。\n"
         )
+        if prepared.change_context is not None and prepared.attempt_number == 1:
+            prompt += "新增缺陷回归时，可在安全条件下只跑新例，在 tests_claimed 记录原版真实失败或未复现及修后结果。\n"
         result = prepared.runner.run(
             prompt,
             prepared.repo,

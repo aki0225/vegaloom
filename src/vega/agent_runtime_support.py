@@ -12,6 +12,7 @@ from .agent_context import (
     DEFAULT_TASK_BRIEF_MAX_BYTES,
     TaskBrief,
     compile_task_brief,
+    regression_target,
     task_brief_manifest,
 )
 from .agent_change_run import (
@@ -39,6 +40,7 @@ from .agent_persistence import (
 from .agent_resume_validation import (
     current_branch as current_branch,
 )
+from .project_config import load_project_config
 from .project_knowledge import load_agents_instructions
 from .agent_repository_binding import (
     bound_repo as _bound_repo,
@@ -215,6 +217,10 @@ def write_task_brief(
             run_dir,
             state,
         ),
+        regression=regression_target(
+            repo, load_project_config(repo, tracked_only=True, tracked_revision=state.accepted_checkpoint_sha or "HEAD"),
+            work_item,
+        ) if state.run_kind == "change" else None,
         agents_instructions=agents_instructions,
         max_bytes=DEFAULT_TASK_BRIEF_MAX_BYTES,
     )

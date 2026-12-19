@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .models import ProjectKnowledge, ProjectProfile
-from .project_config import load_project_config, render_project_config_summary
+from .project_config import ProjectConfig, load_project_config, render_project_config_summary
 from .project_knowledge import (
     _agents_rule_lines,
     load_project_knowledge,
@@ -60,11 +60,13 @@ def build_project_context(
         tracked_only=tracked_only,
         tracked_revision=resolved_revision,
     )
-    return render_project_context(
-        profile,
-        project_knowledge,
-        render_project_config_summary(config),
-    )
+    return configured_project_context(profile, project_knowledge, config)
+
+
+def configured_project_context(profile: ProjectProfile, knowledge: ProjectKnowledge, config: ProjectConfig) -> str:
+    if profile.test_commands and profile.test_commands == config.verification.commands:
+        profile = profile.model_copy(update={"test_commands": []})
+    return render_project_context(profile, knowledge, render_project_config_summary(config))
 
 
 def render_project_context(
@@ -77,8 +79,7 @@ def render_project_context(
         "",
         "## 使用边界",
         "",
-        "- 这是 Vega 为当前仓库生成的稳定项目上下文。",
-        "- worker 和 reviewer 都可以读取它，但它不包含 worker 的完整聊天记录。",
+        "- worker 与 reviewer 共享项目规则，不共享 worker 的完整聊天记录。",
         "- 稳定规则优先进入 AGENTS.md；只有跨任务局部经验才考虑显式 Memory Proposal。",
         "",
         "## 项目画像",
@@ -100,19 +101,16 @@ def render_project_context(
         for command in profile.lint_commands:
             lines.append(f"- 静态检查：`{command}`")
     else:
-        lines.append("- 未识别自动验证命令；修改后需要人工补充最小验证。")
+        lines.append("- 无额外推荐。见 Runtime 策略，若无可用验证需人工补充。")
 
     lines.extend(
         [
             "",
             "## 验证职责边界",
             "",
-            "- 上述项目画像命令仅供 worker 选择性自检，不等同于 Vega 固定 verification。",
-            "- Runtime 策略中的显式 verification 由 harness 在 worker 返回后独立执行。",
-            "- worker 不应执行带 `{{vega_verification_temp}}` 的 harness-owned 命令，"
-            "也不应清理 harness 临时目录。",
-            "- 配置中的 `{{vega_verification_temp}}` 必须保持未加引号，"
-            "Runtime 会负责安全引用。",
+            "- 画像仅供自检。显式验证由 Runtime 在 worker 返回后独立执行。",
+            "- `{{vega_verification_temp}}` 必须保持未加引号，由 Runtime 安全引用。"
+            "worker 勿执行含此占位符的命令或清理其临时目录。",
             "- worker 自检不得新增或修改 ignored、未跟踪文件或 Git 控制状态；"
             "`.tmp/`、`target/` 等仓库内目录不属于 Workspace Gate 豁免区。",
             "- 只有能确保不额外留下文件或 Git 状态变化时才自检；"

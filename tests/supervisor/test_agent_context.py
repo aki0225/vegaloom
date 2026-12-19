@@ -150,3 +150,55 @@ def test_change_run_task_brief_separates_worker_self_check_from_gate(
         assert brief.content.count(_TEMP) == 1
     if local:
         assert "无法安全隔离" in worker_text and "未跑" in worker_text and "原因" in worker_text
+
+
+def test_regression_target_requires_writable_scope_and_whole_file_selection(tmp_path):
+    from vega.agent_context import regression_target
+    from vega.project_config import ProjectConfig
+
+    path = "tests/test_quota.py"
+    target = tmp_path / path
+    target.parent.mkdir()
+    target.touch()
+    command = "python -B -m pytest -p no:cacheprovider -v -s --disable-warnings --tb=short tests"
+    config = ProjectConfig()
+    config.scope.allowed_paths = ["src/**", path]
+    config.verification.commands = [command]
+    item = AgentWorkItem(work_item_id="W1", objective="修复", allowed_paths=[path], verification=[command])
+    assert regression_target(tmp_path, config) == regression_target(tmp_path, config, item) == path
+    assert regression_target(tmp_path, config, item.model_copy(update={"allowed_paths": ["src/x.py"]})) is None
+    assert regression_target(tmp_path, config, item.model_copy(update={"verification": []})) is None
+    for other in ("pytest tests2", "pytest tests -k old", f"pytest {path}::test_old",
+                  f"pytest --ignore {path}", f"echo pytest {path}", f"pytest {path} && false",
+                  "pytest tests-p no:cacheprovider /test_quota.py", f"pytest tests/../other {path}"):
+        config.verification.commands = [other]
+        assert regression_target(tmp_path, config) is None
+    config.verification.commands = [f"pytest {path} -p no:cacheprovider"]
+    assert regression_target(tmp_path, config) == path
+    config.verification.commands = [command]
+    config.risk.high_paths = ["tests/**"]
+    assert regression_target(tmp_path, config) is None
+    config.risk.high_paths = []
+    (target.parent / "test_other.py").touch()
+    config.scope.allowed_paths.append("tests/test_other.py")
+    assert regression_target(tmp_path, config) is None
+    config.scope.allowed_paths.pop()
+    config.approval.bounded.baseline_check = (
+        "python -I -B -m pytest --junitxml={{vega_verification_temp}}/cases.xml tests/test_quota.py::test_old"
+    )
+    assert regression_target(tmp_path, config) is None
+    config.approval.bounded.baseline_check = None
+    config.scope.forbidden_paths = ["tests/**"]
+    assert regression_target(tmp_path, config) is None
+    config.scope.forbidden_paths = []
+    config.budget.max_changed_files = 1
+    assert regression_target(tmp_path, config) is None
+    config.budget.max_changed_files = 2
+    config.approval.bounded.enabled = True
+    config.approval.bounded.allowed_paths = ["src/**"]
+    assert regression_target(tmp_path, config) is None
+    config.approval.bounded.allowed_paths.append(path)
+    assert regression_target(tmp_path, config) == path
+    config.budget.max_new_files = 0
+    target.unlink()
+    assert regression_target(tmp_path, config) is None

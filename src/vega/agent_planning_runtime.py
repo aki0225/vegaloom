@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from .agent_context import regression_target
 from .agent_contract import AgentPlan, AgentState
 from .agent_persistence import (
     append_agent_trace,
@@ -149,12 +150,12 @@ class PlanningProposalRunner:
         )
         if existing is not None:
             return existing
-        prompt = _planning_prompt(run_dir, request)
         config = load_project_config(
             repo,
             tracked_only=True,
             tracked_revision=request.source_revision,
         )
+        prompt = _planning_prompt(run_dir, request, regression_target(repo, config))
         if len(prompt) > config.prompt_budget.worker_max_chars:
             return self._fail_retryable(
                 run_dir,
@@ -460,6 +461,7 @@ def _load_planning_request(
 def _planning_prompt(
     run_dir: Path,
     request: PlanningRequest,
+    regression: str | None,
 ) -> str:
     try:
         context = (run_dir / PLANNING_CONTEXT_ARTIFACT).read_text(
@@ -475,4 +477,5 @@ def _planning_prompt(
         user_goal=request.user_goal,
         source_revision=request.source_revision,
         project_context=context,
+        regression=regression,
     )

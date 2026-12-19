@@ -1,19 +1,29 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import subprocess
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Mapping, Sequence
 
+from .agent_approval_policy import bounded_risk_reasons
 from .agent_contract import (
     AgentCheckpoint,
     AgentPlan,
     AgentState,
+    AgentWorkItem,
     canonical_digest,
 )
+from .execution_paths import ExecutionPathGuard
+from .git_read import run_git_capture
 from .models import AgentsInstruction
+from .project_config import ProjectConfig
 from .redaction import redact_text
-from .verification_shell import VERIFICATION_TEMP_PLACEHOLDER
+from .scope_path_matching import matching_patterns, scope_paths_are_case_insensitive
+from .verification import pytest_nodes
+from .verification_shell import VERIFICATION_TEMP_PLACEHOLDER, pytest_arguments
 
 
 DEFAULT_TASK_BRIEF_MAX_BYTES = 32 * 1024
@@ -31,6 +41,68 @@ class TaskBrief:
     artifact_refs: tuple[str, ...]
 
 
+def _pytest_paths(command: str) -> set[str]:
+    """只识别无筛选的普通 pytest 路径参数，不解释 shell 或猜测默认收集范围。"""
+    args = iter(pytest_arguments(command))
+    flags = {"-v", "-vv", "-s", "-q", "--disable-warnings", "--tb=short", "--color=no",
+             "--rootdir=.", "--confcutdir=.", f"--basetemp={VERIFICATION_TEMP_PLACEHOLDER}/pytest"}
+    paths = set()
+    for arg in args:
+        if arg in flags or (arg == "-p" and next(args, None) == "no:cacheprovider"):
+            continue
+        if not re.fullmatch(r"(?:\./)?(?:\w[\w.-]*/)*\w[\w.-]*/?", arg):
+            return set()
+        paths.add(arg.removeprefix("./").rstrip("/"))
+    return paths
+
+
+def _writable_test(repo: Path, path: str, config: ProjectConfig) -> bool:
+    target = repo / path
+    try:
+        ExecutionPathGuard(repo, target.parent).validate_artifact(target)
+        if target.exists():
+            info = target.stat()
+            return info.st_nlink == 1 and bool(info.st_mode & 0o222) and os.access(target, os.R_OK | os.W_OK)
+        return (config.budget.max_new_files != 0 and os.access(target.parent, os.W_OK)
+                and run_git_capture(repo, ["git", "check-ignore", "--", path]).returncode == 1)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def regression_target(repo: Path, config: ProjectConfig, item: AgentWorkItem | None = None) -> str | None:
+    """只提示项目点名、固定命令选中且本项可写的位置，不推断实际收集或覆盖。"""
+    policy = config.approval.bounded
+    allowed = policy.allowed_paths if policy.enabled else []
+    commands = config.verification.commands or []
+    selected = {p for cmd in commands if item is None or cmd in item.verification for p in _pytest_paths(cmd)}
+    if not selected or any(n in (0, 1) for n in (config.budget.max_changed_files, policy.max_changed_files)):
+        return None
+    try:
+        nodes = pytest_nodes(policy.baseline_check) if policy.baseline_check else []
+    except ValueError:
+        return None
+    protected = {node.split("::")[0].casefold() for node in nodes}
+    scope = config.scope
+    forbidden = scope.forbidden_paths + (item.forbidden_paths if item else [])
+    sensitive = not scope_paths_are_case_insensitive(repo)
+    candidates = []
+    for path in set(scope.allowed_paths + allowed):
+        if not re.fullmatch(r"(?:[\w-]+/)*tests?/(?:[\w-]+/)*(?:test_\w+|\w+_test)\.py", path):
+            continue
+        if path.casefold() in protected or (item and path not in item.allowed_paths):
+            continue
+        if not selected.intersection([path, *map(str, PurePosixPath(path).parents)]):
+            continue
+        if matching_patterns(path, forbidden, case_sensitive=sensitive):
+            continue
+        if all(not rules or matching_patterns(path, rules, case_sensitive=sensitive)
+               for rules in (scope.allowed_paths, allowed)) and _writable_test(repo, path, config):
+            candidates.append(path)
+    if len(candidates) == 1 and not bounded_risk_reasons(repo, candidates, config):
+        return candidates[0]
+    return None
+
+
 def compile_task_brief(
     *,
     plan: AgentPlan,
@@ -41,6 +113,7 @@ def compile_task_brief(
     gate_summary: Mapping[str, str] | None = None,
     artifact_refs: Sequence[str] = (),
     worker_verification: Sequence[str] | None = None,
+    regression: str | None = None,
     agents_instructions: Sequence[AgentsInstruction] = (),
     max_bytes: int = DEFAULT_TASK_BRIEF_MAX_BYTES,
 ) -> TaskBrief:
@@ -100,6 +173,11 @@ def compile_task_brief(
             "最终合同条件（全部 Work Item 完成后判断）",
             plan.success_conditions or ["未声明"],
         ),
+        *([("缺陷回归", [
+            f"返修沿用 `{regression}` 中已有回归，勿削弱测试。"
+            if checkpoint and "repair" in checkpoint.pending_actions else
+            f"若缺陷未覆盖且规则允许，改生产代码前先在 `{regression}` 追加最小回归，断言目标和相邻保持，不改已有测试。",
+        ])] if regression in work_item.allowed_paths and worker_verification is not None else []),
         *_verification_sections(work_item.verification, worker_verification),
         (
             "风险提示",

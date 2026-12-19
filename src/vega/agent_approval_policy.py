@@ -67,7 +67,7 @@ def evaluate_bounded_approval(
             )
         )
     reasons.extend(_contract_reasons(contract, execution_plan))
-    reasons.extend(_risk_reasons(repo, contract_files, config))
+    reasons.extend(bounded_risk_reasons(repo, contract_files, config))
     reasons.extend(_verification_reasons(repo, contract, execution_plan, config))
     reasons.extend(_budget_reasons(contract, execution_plan, config))
 
@@ -246,7 +246,7 @@ def _scope_reasons(
     return reasons
 
 
-def _risk_reasons(
+def bounded_risk_reasons(
     repo: Path,
     files: list[str],
     config: ProjectConfig,

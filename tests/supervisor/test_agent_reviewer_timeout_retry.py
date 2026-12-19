@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
 from datetime import datetime
 from types import SimpleNamespace
 from pathlib import Path
@@ -1142,7 +1143,7 @@ def test_bounded_baseline_follows_repair_and_read_only_reviews(tmp_path: Path, m
     _git(repo, "commit", "-m", "登记专项测试")
     runtime = SupervisorAgentRuntime(tmp_path)
     contract = ChangeContract(
-        task_id="value", goal="返回 2", acceptance=["value 为 2"], required_verification=[command],
+        task_id="value", goal="返回 2", acceptance=["须实测 value 为 2"], required_verification=[command],
         authority_envelope=ChangeAuthorityEnvelope(allowed_paths=["src/one.py"], max_changed_files=1),
     )
     plan = ExecutionPlan(task_id="value", contract_revision=1, work_items=[
@@ -1161,6 +1162,7 @@ def test_bounded_baseline_follows_repair_and_read_only_reviews(tmp_path: Path, m
         from vega.agent_verification_retry import SupervisorAgentVerificationRetry
 
         assert result.state.phase == "needs_human" and result.state.baseline_sha256
+        assert "须实测 value 为 2" in reviewer.prompts[1] and "缺必要实测不得 approve" in reviewer.prompts[1]
         save_agent_state(run / "agent-state.json", result.state.model_copy(update={"baseline_sha256": None}))
         payload = {"run_id": run.name, "candidate_sha": result.state.active_candidate_sha,
                    "records": [{"check": "数值", "action": "独立调用", "result": "返回 2",
@@ -1178,3 +1180,60 @@ def test_bounded_baseline_follows_repair_and_read_only_reviews(tmp_path: Path, m
     assert len(reviewer.prompts) == 3 and "最终集成审查" in reviewer.prompts[-1]
     assert all("控制器写入前专项基线" in text and "expected=2 actual=0" in text for text in reviewer.prompts)
     assert len(list(run.glob("executions/environment-prepare/*/*/execution.json"))) == 1
+
+
+def test_bounded_regression_handoff_and_repair(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo")
+    path = "tests/test_value.py"
+    command = f"python -B -m pytest -p no:cacheprovider -v --tb=short {path}"
+    (repo / "tests").mkdir()
+    original = "def test_keep():\n    from src.two import value\n    assert value == 0\n"
+    (repo / path).write_text(original, encoding="utf-8")
+    config = repo / ".vega.yaml"
+    config.write_text(config.read_text().replace("python -m compileall -q src", command)
+                      .replace("    - src/**", f"    - src/**\n    - {path}") + (
+        f"approval:\n  bounded:\n    enabled: true\n    policy_id: trial\n    allowed_paths: [src/**, {path}]\n"
+        "    max_changed_files: 2\n    max_work_items: 1\n    max_repair_rounds: 3\n    max_auto_replans: 1\n"
+    ), encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "登记可追加测试")
+    files = ["src/one.py", path]
+    runtime = SupervisorAgentRuntime(tmp_path)
+    contract = ChangeContract(
+        task_id="value", goal="修复返回值", acceptance=["one 返回 2，two 仍为 0"], required_verification=[command],
+        authority_envelope=ChangeAuthorityEnvelope(allowed_paths=files, max_changed_files=2),
+    )
+    plan = ExecutionPlan(task_id="value", contract_revision=1, work_items=[
+        ExecutionWorkItem(work_item_id="WI-01", objective="修复返回值", likely_files=files),
+    ])
+    run = runtime.start_change(repo, contract=contract, execution_plan=plan).run_dir
+    runtime.approve_bounded(run.name)
+
+    class Worker(_Worker):
+        def run(self, prompt, repo_path, **kwargs):
+            if not self.calls:
+                with (repo_path / path).open("a", encoding="utf-8") as stream:
+                    stream.write("def test_one():\n    from src.one import value\n    assert value == 2\n")
+                red = subprocess.run(
+                    [sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", f"{path}::test_one"],
+                    cwd=repo_path, capture_output=True, timeout=15,
+                )
+                assert red.returncode == 1 and b"assert 0 == 2" in red.stdout
+            result = super().run(prompt, repo_path, **kwargs)
+            result.output = json.dumps({**json.loads(result.output), "tests_claimed": ["PRIVATE_SELF_CHECK"]})
+            return result
+
+    worker, reviewer = Worker(), _Reviewer(["success"])
+    result = SupervisorAgentProviderAdapter(
+        tmp_path, worker_runner=worker, loop_runtime=LoopAutomationRuntime(tmp_path, reviewer_runner=reviewer),
+    ).run(run.name, timeout_seconds=60)
+    assert result.state.terminal_status == "ready_to_commit"
+    first, repair = worker.prompts
+    assert f"先在 `{path}`" in first and first.count(command) == 1
+    assert all("原版真实失败" not in text and "PRIVATE_SELF_CHECK" not in text for text in reviewer.prompts)
+    assert "原版真实失败" in first and "tests_claimed" in first and "原版真实失败" not in repair
+    assert "自检不新增验收项" in reviewer.prompts[0] and "相邻保持" in reviewer.prompts[0]
+    assert "test_one FAILED" in reviewer.prompts[0] and "当前 Fix Packet" in repair
+    assert "返修沿用" in repair and "改生产代码前" not in repair
+    assert "test_keep PASSED" in reviewer.prompts[1] and "test_one PASSED" in reviewer.prompts[1]
+    assert "削弱" in reviewer.prompts[1] and "实际收集" in reviewer.prompts[1]

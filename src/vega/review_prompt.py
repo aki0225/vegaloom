@@ -26,7 +26,7 @@ REVIEW_FINDING_RULES = (
     "推导须注明来源并与实测区分。区分既有回归与新增行为。\n"
     "- 非目标和风险提示不能新增验收，也不能抵消其中重申的明确执行要求。"
     "文档与结构可静态核对，清单只证范围。"
-    "对任务明确要求实际复现、运行检查或验收的行为，核对绑定的固定验证或合法材料是否覆盖。"
+    "Worker 可选自检不新增验收项或门禁。用户、项目或合同明确要求实际复现、运行检查或验收时，核对绑定的固定验证或合法材料是否覆盖。"
     "已覆盖无需另附日志。缺必要实测不得 approve，静态推导、无关测试通过和模型自述不能替代。\n"
     "- 仅可选建议用 suggestion，minor 不等于可选。证据不足返回 needs_human。"
     "needs_human_reason 仅在纯缺必要验收证据且无需授权或风险裁决时填 acceptance_missing，"
@@ -184,9 +184,7 @@ def render_review_prompt(inputs: dict[str, Any], *, timeout_seconds: int | None 
         [
             "# 任务：隔离代码审查",
             "",
-            "你是独立 Reviewer，按下面的 Review Pack 审查当前变更。",
-            "",
-            "硬性要求：",
+            "独立 Reviewer 硬性要求：",
             *([f"- 本次审查时限 {timeout_seconds} 秒，预留时间返回 JSON。"] if timeout_seconds is not None else []),
             "- 只读审查，只使用已存在的文件、diff、测试摘要、日志和项目上下文；"
             "不要自行运行验证命令或补造证据。",
@@ -194,6 +192,8 @@ def render_review_prompt(inputs: dict[str, Any], *, timeout_seconds: int | None 
             "缓存的命令，也不要修改、提交、推送、发布、删除或执行破坏性操作。",
             "- 核对已批准行为、回归、必要证据、项目规则和风险。"
             "审查包足够时直接裁决，只读补查影响结论的缺口。",
+            "- 测试变更核对断言、是否削弱或跳过既有测试，以及绑定验证是否实际收集并执行新例。"
+            "路径与退出码不证明覆盖。缺陷回归还须检查能否暴露原缺陷并验证相邻保持。",
             REVIEW_FINDING_RULES,
             coverage_rule,
             "- change_impacts 可选说明功能影响（模型意见，不替代门禁）；"
@@ -206,7 +206,6 @@ def render_review_prompt(inputs: dict[str, Any], *, timeout_seconds: int | None 
             json.dumps(
                 verdict_schema_example(required_reviews),
                 ensure_ascii=False,
-                indent=2,
             ),
             "```",
             "",
