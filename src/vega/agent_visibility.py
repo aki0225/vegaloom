@@ -15,7 +15,7 @@ from .finish_presentation import group_verification_checks, render_verification_
 from .git_read import run_git_text
 from .redaction import write_redacted_json, write_redacted_text
 from .review_impact import project_final_change_impacts, render_change_impacts
-from .verification_summary import case_lines
+from .run_utils import resolve_run_dir
 
 _PHASE_LABELS = {
     "planning": "调查与计划",
@@ -192,21 +192,12 @@ def write_agent_final_report(
         base_sha,
         state.accepted_checkpoint_sha,
     )
-    from .agent_change_fix_packet import _load_bound_finish
-    from .agent_change_core import registered_cases, verify_case_finish
-    from .agent_change_run import load_change_run_context
-
-    _, child_finish, _ = _load_bound_finish(workspace, run_dir, observation)
+    child_finish = _load_final_child_finish(workspace, observation)
     first_screen = child_finish.get("first_screen")
     first_screen = first_screen if isinstance(first_screen, dict) else {}
     actual_changes = _mapping(first_screen.get("actual_changes"))
     core_gates = _mapping(first_screen.get("gates"))
     verification = _mapping(first_screen.get("verification"))
-    context = load_change_run_context(run_dir, state, plan, metadata)
-    if context and (check := registered_cases(context)):
-        row = verify_case_finish(check, observation.child_run, child_finish)
-        verification = {**verification, "case_requirements": row["case_requirements"],
-                        "checked_cases": row["checked_cases"]}
     review = _mapping(first_screen.get("review"))
     integration_review = _load_integration_review(
         run_dir,
@@ -296,6 +287,26 @@ def _git_change_summary(
         for line in names.splitlines()
         if line.strip()
     ], stat.strip()
+
+
+def _load_final_child_finish(
+    workspace: Path,
+    observation: AgentObservation,
+) -> dict[str, object]:
+    if observation.child_run is None:
+        raise ValueError("最终 Observation 缺少 child run")
+    try:
+        payload = json.loads(
+            (
+                resolve_run_dir(workspace, observation.child_run)
+                / "finish-summary.json"
+            ).read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("无法读取最终 child Finish") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("最终 child Finish 必须是 JSON object")
+    return payload
 
 
 def _load_integration_review(
@@ -429,7 +440,6 @@ def _render_verification_summary(verification: dict[str, object]) -> list[str]:
             f"`{item.get('command', '<unknown>')}`；"
             f"exit={item.get('returncode')}"
         )
-    lines.extend(case_lines(verification))
     lines.extend(render_verification_history(history))
     return lines
 def _render_risk_summary(risk: dict[str, object]) -> list[str]:

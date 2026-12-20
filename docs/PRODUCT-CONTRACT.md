@@ -113,26 +113,6 @@ revision。恢复或继续执行时重新检查这些绑定；策略、Contract 
 bounded 只替代初始人工批准。Candidate、Verification、Risk、Reviewer、Finish 和最终人工 Git
 交付继续走同一条 ChangeRun。
 
-### 按批准节点核对候选（可选）
-
-单个 Work Item 可直接使用下节的 pytest 命令，无需启用写前基线。把命令逐字登记在
-`verification.commands` 和合同 `required_verification`，在 `acceptance` 中用空格分隔完整节点，例如：
-
-```yaml
-acceptance:
-  - 空输入返回空列表 tests/test_api.py::test_case
-  - 保持非空输入次序 tests/test_api.py::test_control
-```
-
-人工批准（含 `start --contract --single-item`）和 bounded 均可用。仅当验收与命令共享明确节点且
-报告参数与示例完全相同时启用，限一条专项命令。支持模块级函数和简单参数编号，测试须已跟踪且在
-合同可写范围外。普通目录验证、未关联的命令和多工作项沿用原流程。已有写前专项继续按下节执行。
-
-控制器只运行原定验证。命令结束时核对单套件 XML 中每个节点的身份、次序、计数与退出码。
-漏采、跳过、重复、异常或冲突均停止，明确失败按原规则返修或交还人工。普通审查、集成审查和最终报告
-按合同验收序号展示本候选结果。恢复核对绑定的验证记录与 Finish，不依赖临时 XML。逐例通过不证明原版
-复现、未关联要求或断言充分性。项目须信任测试入口及报告生成链，仍须通过全部固定验证、风险门禁和独审。
-
 ### 写入前专项基线（试点，默认关闭）
 
 固定版本的 `approval.bounded.baseline_check` 可逐字选择一条已登记且已纳入合同必跑的命令。

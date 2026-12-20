@@ -40,12 +40,6 @@ VerificationFailureKind = Literal[
 ]
 
 
-@dataclass(frozen=True)
-class CandidateCheck:
-    command: str
-    requirements: dict[str, list[int]] | None = None  # 旧专项仅有写前基线
-
-
 @dataclass
 class VerificationRunResult:
     summary_path: Path
@@ -76,7 +70,7 @@ def run_project_verification(
     timeout_seconds: int | None = None,
     progress_reporter: Callable[[str, int], None] | None = None,
     verification_commands: list[str] | None = None,
-    candidate_check: CandidateCheck | None = None,
+    baseline_check: str | None = None,
     comparison_base_sha: str | None = None,
     comparison_paths: tuple[str, ...] = (),
 ) -> VerificationRunResult:
@@ -118,9 +112,7 @@ def run_project_verification(
         ),
         max_commands=command_limit,
     )
-    target = candidate_check.command if candidate_check else None
-    if candidate_check and (commands.count(target) != 1 or target not in config.verification.commands
-                            or candidate_check.requirements is None and target != config.approval.bounded.baseline_check):
+    if baseline_check and (baseline_check != config.approval.bounded.baseline_check or baseline_check not in commands):
         raise ValueError("批准的专项命令已漂移或缺失")
     run_id = _find_parent_run_id(output_dir)
     shell_kind = current_verification_shell_kind()
@@ -139,10 +131,8 @@ def run_project_verification(
                 terminate_grace_seconds=0.25,
                 progress_reporter=progress_reporter,
             ),
-            targeted=configured_command == target,
+            targeted=configured_command == baseline_check,
         )
-        if candidate_check and configured_command == target and candidate_check.requirements:
-            result["case_requirements"] = candidate_check.requirements
         results.append(result)
         if result["interruption_status"] is not None:
             break
@@ -415,13 +405,10 @@ def _decode_process_output(output: str | bytes | None) -> str:
     return output or ""
 
 
-PYTEST_REPORT = "--junitxml=" + VERIFICATION_TEMP_PLACEHOLDER + "/cases.xml"
-
-
 def pytest_nodes(command: str) -> list[str]:
     """试点只接受固定测试文件中的显式 pytest 节点，不展开表达式或目录。"""
     prefix = "python -I -B -m pytest "
-    marker = PYTEST_REPORT + " "
+    marker = "--junitxml=" + VERIFICATION_TEMP_PLACEHOLDER + "/cases.xml "
     flags, sep, selection = command.removeprefix(prefix).partition(marker)
     nodes = [item[1:-1] if item.startswith('"') and item.endswith('"') else item for item in selection.split()]
     args = iter(flags.split())

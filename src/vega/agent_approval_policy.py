@@ -313,7 +313,7 @@ def _verification_reasons(
             reasons.append("专项基线只支持单工作项，须批准专项并按登记顺序保留全部验证")
         try:
             paths = {node.split("::")[0] for node in pytest_nodes(check)}
-            if not trusted_test_files(repo, paths, contract.authority_envelope.allowed_paths):
+            if not _trusted_test_files(repo, paths, contract.authority_envelope.allowed_paths):
                 reasons.append("专项测试须为写入范围外的已跟踪普通文件")
         except (ValueError, OSError, RuntimeError):
             reasons.append("专项需要可核验的固定 pytest 入口和用例")
@@ -322,7 +322,7 @@ def _verification_reasons(
     return reasons
 
 
-def trusted_test_files(repo: Path, paths: set[str], writable: list[str]) -> bool:
+def _trusted_test_files(repo: Path, paths: set[str], writable: list[str]) -> bool:
     from .git_read import run_git_text
 
     tracked = run_git_text(repo, ["git", "ls-files", "-z", "--", *sorted(paths)])
@@ -332,7 +332,7 @@ def trusted_test_files(repo: Path, paths: set[str], writable: list[str]) -> bool
         entry = repo / path
         if not entry.is_file() or entry.resolve() != entry.absolute() or entry.stat().st_nlink != 1:
             return False
-        if any(path_matches_pattern(path, pattern, case_sensitive=False) for pattern in writable):
+        if any(path.casefold() == candidate.casefold() for candidate in writable):
             return False
     return True
 

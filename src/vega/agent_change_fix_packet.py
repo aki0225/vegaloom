@@ -201,7 +201,8 @@ def load_current_fix_packet(
         or packet.source_finish_sha256 != finish_sha256
     ):
         raise ValueError("当前 Fix Packet 与来源证据不一致")
-    packet._failed_check = _failed_check(finish, required=bool(state.baseline_sha256))
+    if state.baseline_sha256:
+        packet._failed_check = _failed_check(finish)
     return packet
 
 
@@ -222,11 +223,10 @@ def pytest_output_line(output: str, limit: int) -> str:
     return finding_line(output, limit)
 
 
-def _failed_check(finish: dict, *, required: bool) -> str | None:
-    records = finish.get("verification_results") or []
-    rows = [item for item in records[-1]["results"] if item.get("checked_cases")] if records else []
-    if not required and not rows:
-        return None
+def _failed_check(finish: dict) -> str | None:
+    if not finish.get("verification_results"):
+        raise ValueError("专项返修缺少已绑定的验证结果")
+    rows = [item for item in finish["verification_results"][-1]["results"] if item.get("checked_cases")]
     if len(rows) != 1:
         raise ValueError("候选专项结果缺失或不唯一")
     item = rows[0]

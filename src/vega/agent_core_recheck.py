@@ -144,10 +144,6 @@ def completed_change_core_current(
         if child.initial_head_sha != accepted or current.get("finish_status") != "ready_to_commit":
             return False
         _require_same_core_artifacts(recorded, current)
-        from .agent_change_core import registered_cases, require_case_row
-
-        require_case_row(registered_cases(context), child_dir.name, child.iterations[-1].iteration,
-                         current["verification_results"])
         # 只需预算中的 Worker 次数，不沿历史 Trace 重新读取所有 Observation。
         attempts = worker_attempts_used(read_agent_trace(run_dir / "trace.jsonl"), state.current_work_item)
         if not attempts:

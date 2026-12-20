@@ -240,10 +240,6 @@ def prepare_reviewer_timeout_source(
         state=child_state,
     )
     acceptance_verdict = _require_retry_source_evidence(child_state, evidence, acceptance=acceptance)
-    from .agent_change_core import registered_cases, require_case_row
-
-    require_case_row(registered_cases(context), child_dir.name, latest.iteration,
-                     evidence.artifact_integrity.verification_results)
     return ReviewerTimeoutRetrySource(
         run_dir=run_dir,
         state=state,

@@ -124,19 +124,6 @@ def next_attempt_context(
     return attempts + 1, requires_clean_workspace
 
 
-def _case_material(workspace, run_dir, observation, context) -> str:
-    from .agent_change_core import registered_cases, verify_case_finish
-    from .agent_change_fix_packet import _load_bound_finish
-    from .verification_summary import case_lines
-
-    check = registered_cases(context)
-    if not check:
-        return ""
-    _, finish, _ = _load_bound_finish(workspace, run_dir, observation)
-    row = verify_case_finish(check, observation.child_run, finish)
-    return "\n".join(case_lines(row)) + "\n\n"
-
-
 def review_final_candidate(
     workspace: Path,
     run_dir: Path,
@@ -172,7 +159,6 @@ def review_final_candidate(
     try:
         acceptance = _integration_acceptance(acceptance_supplement, run_dir.name, candidate_sha)
         acceptance += baseline_material(run_dir, current_state, context)
-        acceptance += _case_material(workspace, run_dir, observation, context)
         batches = _final_review_batches(
             context.worktree.worktree_path,
             context.worktree.base_sha,

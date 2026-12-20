@@ -25,20 +25,6 @@ def bounded_output(text: str, budget: int) -> str:
     return clean[:head] + _TRUNCATED + clean[-(available - head):]
 
 
-def case_lines(item: dict[str, Any]) -> list[str]:
-    requirements = item.get("case_requirements")
-    cases = item.get("checked_cases")
-    if not isinstance(requirements, dict) or not requirements or not isinstance(cases, dict):
-        return []
-    lines = ["候选实测（仅列已登记节点，须核对断言与覆盖，不能证明原版复现）"]
-    for node, indices in requirements.items():
-        if not isinstance(indices, list) or any(type(n) is not int or n < 1 for n in indices):
-            return []
-        label = "验收 " + ",".join(map(str, indices)) if indices else "未关联"
-        lines.append(f"- {label} · {node} · {cases.get(node, '未知')}")
-    return lines
-
-
 def render_verification_summary(payload: dict[str, Any]) -> str:
     lines = ["# 验证摘要", "", f"- 仓库：`{bounded_output(str(payload['repo_path']), 160)}`"]
     if payload.get("failure_kind") == "workspace_capture_failed":
@@ -67,7 +53,6 @@ def render_verification_summary(payload: dict[str, Any]) -> str:
             f"### {index}. `{bounded_output(item.get('configured_command', item['command']), 180)}`",
             f"- 结果：`{badge}`；退出码：`{item['returncode']}`；耗时：`{item['duration_seconds']:.2f}s`",
         ])
-        lines.extend(case_lines(item))
         log = item.get("output_log")
         if log and not PurePosixPath(log).is_absolute() and ".." not in PurePosixPath(log).parts and ":" not in log and "\\" not in log:
             lines.append(f"- 原始日志：`{log}`")

@@ -107,6 +107,17 @@ def test_only_actual_execution_log_is_referenced(tmp_path, monkeypatch, with_log
         assert raw.read_text(encoding="utf-8") == "raw fixture"
 
 
+def test_targeted_pytest_requires_whole_options():
+    from vega.verification import pytest_nodes
+
+    prefix = "python -I -B -m pytest "
+    report = "--junitxml={{vega_verification_temp}}/cases.xml test_a.py::test_case"
+    assert pytest_nodes(prefix + "-v -p no:cacheprovider -o pythonpath=src " + report) == ["test_a.py::test_case"]
+    for flags in ("-v-p no:cacheprovider ", "-q", "-o "):
+        with pytest.raises(ValueError):
+            pytest_nodes(prefix + flags + report)
+
+
 @pytest.mark.parametrize(("name", "body", "code"), [
     ("test_case", "", 0), ("test_case", "<failure/>", 1),
     ("test_case", "<failure><skipped/></failure>", 1), ("test_case", "notrun", 0),
@@ -146,19 +157,3 @@ def test_targeted_pytest_rejects_conflicting_totals(tmp_path, change):
     command = "python -I -B -m pytest --junitxml={{vega_verification_temp}}/cases.xml test_a.py::test_case"
     with pytest.raises(ValueError):
         checked_pytest_cases(command, tmp_path, 0)
-
-def test_parameterized_pytest_identity_is_exact_and_ordered(tmp_path):
-    from vega.verification import checked_pytest_cases
-
-    nodes = ["tests/test_a.py::test_x[a]", "tests/test_a.py::test_x[b]"]
-    command = "python -I -B -m pytest --junitxml={{vega_verification_temp}}/cases.xml " + " ".join(nodes)
-    for names in ("ab", "aa", "ba"):
-        cases = "".join(f'<testcase classname="tests.test_a" name="test_x[{k}]"/>' for k in names)
-        (tmp_path / "cases.xml").write_text(
-            f'<testsuites><testsuite tests="2" failures="0" skipped="0" errors="0">{cases}</testsuite></testsuites>'
-        )
-        if names == "ab":
-            assert checked_pytest_cases(command, tmp_path, 0) == dict.fromkeys(nodes, "passed")
-        else:
-            with pytest.raises(ValueError):
-                checked_pytest_cases(command, tmp_path, 0)
