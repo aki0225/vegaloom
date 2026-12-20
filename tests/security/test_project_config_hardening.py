@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -450,8 +451,17 @@ def test_config_check_warns_when_pytest_src_import_path_is_unspecified(
     repo = tmp_path / "repo"
     _init_changed_git_repo(repo)
     monkeypatch.chdir(repo)
-    monkeypatch.setattr(project_config, "current_verification_shell_kind", lambda: shell)
-    monkeypatch.setattr(project_config_preflight, "_is_windows_environment", lambda: shell == "cmd")
+    if (shell == "cmd") != (os.name == "nt"):
+        monkeypatch.setattr(project_config, "current_verification_shell_kind", lambda: shell)
+        monkeypatch.setattr(project_config_preflight, "_is_windows_environment", lambda: shell == "cmd")
+    elif shell == "cmd":
+        # 只在空环境执行固定探针，用括号保留变量尾空格，不运行项目命令。
+        for space in ("", " "):
+            output = subprocess.check_output(
+                ["cmd.exe", "/d", "/v:on", "/c", f"set PYTHONPATH=src{space}&& echo [!PYTHONPATH!]"],
+                env={}, text=True, timeout=5,
+            )
+            assert output.splitlines() == [f"[src{space}]"]
     if src_layout:
         repo.joinpath("setup.cfg").write_text("[metadata]\nname = demo\n", encoding="utf-8")
         package = repo / "src" / "demo"
