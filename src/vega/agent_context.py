@@ -147,8 +147,10 @@ def compile_task_brief(
     )
     fact_values = confirmed_facts or plan.observed_facts
 
+    same_goal = len(plan.work_items) == 1 and plan.user_goal == work_item.objective
+    target = [f"{work_item.work_item_id}: {work_item.objective}"]
     sections = [
-        ("任务目标", [plan.user_goal]),
+        ("任务目标（当前 Work Item，本轮唯一修改目标）", target) if same_goal else ("任务目标", [plan.user_goal]),
         ("非目标", plan.non_goals or ["无"]),
         (
             "批准信息",
@@ -158,10 +160,7 @@ def compile_task_brief(
                 f"Approved digest: {plan.approved_digest}",
             ],
         ),
-        (
-            "当前 Work Item（本轮唯一修改目标）",
-            [f"{work_item.work_item_id}: {work_item.objective}"],
-        ),
+        *([] if same_goal else [("当前 Work Item（本轮唯一修改目标）", target)]),
         (
             "其他未完成 Work Item（本轮不处理）",
             other_pending_items or ["无"],

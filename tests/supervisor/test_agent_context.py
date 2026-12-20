@@ -6,17 +6,20 @@ from vega.agent_context import compile_task_brief
 from vega.agent_contract import AgentPlan, AgentWorkItem, approve_plan
 
 
-def test_task_brief_preserves_all_required_facts() -> None:
+@pytest.mark.parametrize("same_goal", [True, False])
+def test_task_brief_preserves_all_required_facts(same_goal: bool) -> None:
+    goal = "保留全部已确认事实。" * 25
+    objective = goal if same_goal else goal.replace("事实", "事 实", 1)
     facts = [f"已确认事实 {index:02d}" for index in range(1, 14)]
     plan = approve_plan(
         AgentPlan(
             task_id="task-context-completeness",
-            user_goal="验证 Task Brief 不静默丢失事实",
+            user_goal=goal,
             observed_facts=facts,
             work_items=[
                 AgentWorkItem(
                     work_item_id="W1",
-                    objective="保留全部已确认事实",
+                    objective=objective,
                     allowed_paths=["src/example.py"],
                     verification=["python -m pytest tests/test_example.py -q"],
                     external_side_effects="none",
@@ -32,6 +35,8 @@ def test_task_brief_preserves_all_required_facts() -> None:
         work_item_id="W1",
     )
 
+    assert brief.content.count(goal) == 1
+    assert f"W1: {objective}" in brief.content and "src/example.py" in brief.content
     assert "已确认事实 13" in brief.content
     assert "## 批准时观察事实（可能已被前序修改改变）" in brief.content
     assert "其余" not in brief.content
@@ -49,10 +54,11 @@ def test_task_brief_preserves_all_required_facts() -> None:
     assert "## 批准时观察事实" not in current.content
 
 
-def test_task_brief_separates_current_and_later_work_items() -> None:
+@pytest.mark.parametrize("goal", ["分两步调整字符串工具", "先调整 normalize_name"])
+def test_task_brief_separates_current_and_later_work_items(goal: str) -> None:
     draft = AgentPlan(
         task_id="task-context-work-item-boundary",
-        user_goal="分两步调整字符串工具",
+        user_goal=goal,
         success_conditions=["两个字符串行为最终都符合要求"],
         work_items=[
             AgentWorkItem(
@@ -84,6 +90,7 @@ def test_task_brief_separates_current_and_later_work_items() -> None:
 
     brief = compile_task_brief(plan=plan, work_item_id="W1")
 
+    assert f"- {goal}\n" in brief.content
     assert "## 当前 Work Item（本轮唯一修改目标）" in brief.content
     assert "- W1: 先调整 normalize_name" in brief.content
     assert "## 其他未完成 Work Item（本轮不处理）" in brief.content
