@@ -276,6 +276,12 @@ Verification、Risk、Reviewer 或 Finish 裁决。
 
 ## Candidate 与门禁
 
+对 Python `src` 布局，`vega config check` 按命令序号警告未显式加入本地 `src` 的 pytest 调用。
+静态识别 `pytest`、`python -m pytest`（含版本号、`py` 和常见组合选项）及简单的 `env`、`timeout`、
+`uv run`、`poetry run` 包装。检查最后一次 `-o` 或 `--override-ini` 对 `pythonpath` 的设置，以及
+同一条命令内的 `PYTHONPATH`（POSIX 前缀赋值、`export`、`unset` 或 Windows `set`）。`-E`、`-I` 忽略环境声明。
+提示不执行命令、不读取实际环境、不推断复杂脚本或真实导入来源，不改变批准与验证结果。
+
 可选 `verification.prepare_commands` 从固定源版本逐字编入 Contract，需要人工批准。
 批准前与开工前都核对合同准备列表和项目登记列表；不一致时公开入口及状态解释给出同一修订指引。
 受管目录依赖应由该控制器准备流程处理，宿主安装不自动成为可信快照；未登记策略时须先解决项目接入，不能在批准后自行安装并忽略漂移。

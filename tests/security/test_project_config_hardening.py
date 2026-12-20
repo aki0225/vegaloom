@@ -387,43 +387,89 @@ def test_config_check_warns_when_only_some_run_artifacts_are_ignored(
     )
 
 
+_PYTEST_IMPORT_CASES = [
+    ("original", "python -m pytest -o pythonpath=lib tests/src/test_demo.py", True),
+    ("default", "python -m pytest -q", True),
+    ("declared", "python -m pytest -q -o pythonpath=src", False),
+    ("test_word", "pytest -k pythonpath tests/src/test_example.py", True),
+    ("test_dir", "python -m pytest --override-ini=pythonpath=lib -q tests/src/", True),
+    ("quoted", "python -m pytest -o 'pythonpath=src' -q", False),
+    ("dot_src", "python -m pytest --override-ini=pythonpath=./src -q", False),
+    ("env", "PYTHONPATH=src python -m pytest -q", False),
+    ("other", "python -m unittest tests/src/test_example.py", False),
+    ("wrong_value", "python -m pytest -q -o pythonpath=src2 tests/src/", True),
+    ("hash_in_path", "pytest -o pythonpath=src#backup", True),
+    ("env_pytest", "PYTHONPATH=src:vendor/pytest python -m pytest", False),
+    ("assigned_again", "export PYTHONPATH=src; PYTHONPATH=lib; pytest", True),
+    ("combined_flags", "PYTHONPATH=src python -Es -m pytest", True),
+    ("multi_export", "export PYTHONPATH=src PYTHONWARNINGS=default && python -m pytest", False),
+    ("unset", "export PYTHONPATH=src && unset PYTHONPATH && python -m pytest -o pythonpath=lib", True),
+    ("pwd", 'PYTHONPATH="$PWD/src" python -m pytest', False),
+    ("python_code", 'python -c "import pytest"', False),
+    ("install", "python -m pip install pytest", False),
+    ("echo", "echo pytest", False),
+    ("uv", "uv run --frozen pytest -q", True),
+    ("uv_flags", "uv run --frozen -q pytest", True),
+    ("clean_env", "env -i pytest", True),
+    ("incomplete", 'pytest -o pythonpath="src', True),
+    ("combined_module", "python -Bm pytest -q", True),
+    ("literal_pwd", "PYTHONPATH='$PWD/src' python -m pytest", True),
+    ("wrapper", "timeout 30 poetry run python3.12 -m pytest # -o pythonpath=src", True),
+    ("env_unset", "export PYTHONPATH=src && env -u PYTHONPATH pytest", True),
+    ("last_override", "pytest -o pythonpath=src --override-ini=pythonpath=lib", True),
+    ("isolated", "PYTHONPATH=src python -IBm pytest", True),
+    ("ini_list", 'python -I -m pytest --override-ini "pythonpath=lib ./src"', False),
+    ("pipeline", "export PYTHONPATH=src | pytest", True),
+    ("wrapped_env", "timeout 30 env PYTHONPATH=lib python -m pytest", True),
+    ("two_calls", "PYTHONPATH=src pytest && pytest", True),
+    ("no_execution", "python -c \"from pathlib import Path; Path('ran').touch()\"", False),
+]
+_MIXED_COMMANDS = [command for _, command, _ in _PYTEST_IMPORT_CASES[:6]]
+
+
+@pytest.mark.parametrize(
+    ("shell", "src_layout", "commands", "missing"),
+    [
+        *[pytest.param("posix-sh", True, [command], [1] if warn else [], id=name)
+          for name, command, warn in _PYTEST_IMPORT_CASES],
+        pytest.param("posix-sh", True, _MIXED_COMMANDS, [1, 2, 4, 5], id="mixed"),
+        pytest.param("posix-sh", False, _MIXED_COMMANDS, [], id="no_src"),
+        pytest.param("cmd", True, [
+            r".venv\Scripts\pytest.exe -q", r"python -m pytest -o pythonpath=.\src",
+            r'set "PYTHONPATH=vendor;.\src" && pytest',
+            "py -m pytest", r'set "PYTHONPATH=.\src;vendor" && python -m pytest',
+            r'set "PYTHONPATH=src" && python -E -m pytest', "set PYTHONPATH=src && pytest",
+            "SET PYTHONPATH=src&& python -m pytest",
+        ], [1, 4, 6, 7], id="windows"),
+    ],
+)
 def test_config_check_warns_when_pytest_src_import_path_is_unspecified(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: str,
+    src_layout: bool, commands: list[str], missing: list[int],
 ) -> None:
     repo = tmp_path / "repo"
     _init_changed_git_repo(repo)
-    repo.joinpath("setup.cfg").write_text("[metadata]\nname = demo\n", encoding="utf-8")
-    package = repo / "src" / "demo"
-    package.mkdir(parents=True)
-    package.joinpath("__init__.py").write_text("", encoding="utf-8")
-    config_path = repo / ".vega.yaml"
-    config_path.write_text(
-        "version: 1\nverification:\n  commands:\n    - python -m pytest -q\n",
-        encoding="utf-8",
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(project_config, "current_verification_shell_kind", lambda: shell)
+    monkeypatch.setattr(project_config_preflight, "_is_windows_environment", lambda: shell == "cmd")
+    if src_layout:
+        repo.joinpath("setup.cfg").write_text("[metadata]\nname = demo\n", encoding="utf-8")
+        package = repo / "src" / "demo"
+        package.mkdir(parents=True)
+        package.joinpath("__init__.py").touch()
+    repo.joinpath(".vega.yaml").write_text(
+        json.dumps({"version": 1, "verification": {"commands": commands}}), encoding="utf-8",
     )
     _stage_paths(repo, ".vega.yaml")
 
     result = check_project_config(repo)
 
+    assert not (repo / "ran").exists()
     assert result.status == "passed"
-    issue = next(
-        issue
-        for issue in result.issues
-        if issue.code == "pytest_src_import_path_unspecified"
-    )
-    assert issue.evidence == "verification.commands[1]"
-
-    config_path.write_text(
-        "version: 1\nverification:\n  commands:\n"
-        "    - python -m pytest -q -o pythonpath=src\n",
-        encoding="utf-8",
-    )
-    corrected = check_project_config(repo)
-
-    assert not any(
-        issue.code == "pytest_src_import_path_unspecified"
-        for issue in corrected.issues
-    )
+    warnings = [(issue.severity, issue.evidence) for issue in result.issues
+                if issue.code == "pytest_src_import_path_unspecified"]
+    locations = ", ".join(f"verification.commands[{index}]" for index in missing)
+    assert warnings == ([("warning", locations)] if missing else [])
 
 
 def test_config_check_warns_when_windows_autocrlf_is_enabled(
