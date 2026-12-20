@@ -397,6 +397,7 @@ jobs:
             tests/security/test_workspace_manifest_containment.py::test_parent_junction_does_not_read_outside_file `
             tests/security/test_runtime_safety_integration.py::test_windows_verification_preserves_nested_python_quotes `
             tests/security/test_project_config_hardening.py::test_windows_config_check_rejects_unsafe_cmd_grouping_and_single_pipe `
+            'tests/security/test_project_config_hardening.py::test_config_check_warns_when_pytest_src_import_path_is_unspecified[windows]' `
             tests/supervisor/test_agent_contract_compiler.py::test_contract_compiler_enters_existing_approval_flow `
             tests/supervisor/test_agent_contract_compiler.py::test_compiler_rejects_report_newline_change
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
