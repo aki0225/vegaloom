@@ -151,6 +151,75 @@ def test_finish_rejects_workspace_changes_after_approved_review(tmp_path: Path) 
     )
 
 
+def test_loop_rechecks_one_gate_and_rejects_transient_drift(tmp_path, monkeypatch):
+    import vega.gate_runtime as gate
+
+    workspace, repo = tmp_path / "workspace", tmp_path / "repo"
+    _init_clean_git_repo(repo)
+    run = _create_successful_loop_run(workspace, repo)
+    original = gate.collect_gate_comparison_evidence
+    capture = loop_evidence_module.capture_runtime_workspace
+    calls = 0
+    readme = repo / "README.md"
+    saved = readme.read_bytes()
+
+    def change_during_gate(*args):
+        nonlocal calls
+        result = original(*args)
+        calls += 1
+        if calls == 2:
+            readme.write_text("漂移", encoding="utf-8")
+        return result
+
+    def restore_after_capture(*args, **kwargs):
+        snapshot = capture(*args, **kwargs)
+        if readme.read_bytes() != saved:
+            readme.write_bytes(saved)
+        return snapshot
+
+    monkeypatch.setattr(gate, "collect_gate_comparison_evidence", change_during_gate)
+    monkeypatch.setattr(loop_evidence_module, "capture_runtime_workspace", restore_after_capture)
+    check = loop_evidence_module.validate_loop_evidence_freshness
+    assert check(workspace, repo, run).fresh and calls == 1
+    stale = check(workspace, repo, run)
+    assert readme.read_bytes() == saved
+    assert not stale.fresh and "iteration_01_risk_gate_recomputation_failed" in stale.issues
+    assert check(workspace, repo, run).fresh and calls == 3
+
+    # 同步修改两份审查副本仍不得覆盖独立重算。
+    review = _read_json(run / "state.json")["iterations"][-1]["review_run"]
+    for folder in (workspace / "runs" / review, run / "iterations" / "01"):
+        path = folder / "review-context.json"
+        context = _read_json(path)
+        context["risk_gate"]["result"]["changed_files"] = ["other.py"]
+        path.write_text(json.dumps(context), encoding="utf-8")
+    assert "review_risk_gate_result_mismatch" in check(workspace, repo, run).issues
+
+
+def test_gate_rejects_rebound_reflect_with_unchanged_workspace(tmp_path, monkeypatch):
+    import vega.gate_runtime as gate
+
+    workspace, repo = tmp_path / "workspace", tmp_path / "repo"
+    _init_changed_git_repo(repo)
+    source = ReflectRuntime(workspace).run(repo)
+    original = gate.collect_gate_comparison_evidence
+
+    def rebind(*args):
+        evidence = _read_json(source / "review-evidence.json")
+        evidence.pop("snapshot_id")
+        evidence["captured_at"] = "2026-01-01T00:00:00+00:00"
+        evidence["snapshot_id"] = _sha256_json(evidence)
+        state = _read_json(source / "state.json")
+        state["review_snapshot_id"] = evidence["snapshot_id"]
+        _write_json(source / "review-evidence.json", evidence)
+        _write_json(source / "state.json", state)
+        return original(*args)
+
+    monkeypatch.setattr(gate, "collect_gate_comparison_evidence", rebind)
+    with pytest.raises(ValueError, match="风险重算期间 Reflect 证据已变化"):
+        gate.evaluate_risk(workspace, repo, source.name)
+
+
 def test_gate_records_failure_for_reflect_from_another_repository(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     source_repo = tmp_path / "source-repo"

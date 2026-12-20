@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +65,18 @@ class LoopEvidenceValidationSnapshot:
     evidence_freshness: EvidenceFreshness
 
 
+def _evidence_workspace(
+    workspace: Path, repo: Path, evidence: dict, snapshot: ReviewWorkspaceSnapshot | None = None,
+) -> tuple[ReviewWorkspaceSnapshot | None, list[str], str | None, tuple[str, ...]]:
+    """各份记录独立解出比较基线和路径，口径不符时保留错误。"""
+    base, paths, issues = comparison_binding_from_mapping(evidence)
+    current, snapshot_issues = _capture_current_workspace_snapshot(
+        workspace, repo, snapshot, comparison_base_sha=base, comparison_paths=paths,
+        capture_workspace=capture_runtime_workspace,
+    )
+    return current, [*issues, *snapshot_issues], base, paths
+
+
 def validate_reflect_evidence_freshness(
     workspace: Path,
     repo_path: Path,
@@ -76,24 +88,10 @@ def validate_reflect_evidence_freshness(
     source_dir = resolve_run_dir(workspace, source_run)
     state = _read_json(source_dir / "state.json")
     evidence = _read_json(source_dir / "review-evidence.json")
-    comparison_base_sha, comparison_paths, comparison_issues = (
-        comparison_binding_from_mapping(
-        evidence
-        )
-    )
-    current_snapshot, snapshot_issues = _capture_current_workspace_snapshot(
-        workspace,
-        repo,
-        current_workspace_snapshot,
-        comparison_base_sha=comparison_base_sha,
-        comparison_paths=comparison_paths,
-        capture_workspace=capture_runtime_workspace,
+    current_snapshot, issues, comparison_base_sha, comparison_paths = _evidence_workspace(
+        workspace, repo, evidence, current_workspace_snapshot,
     )
     current_fingerprint = current_snapshot.fingerprint if current_snapshot else ""
-    issues = [
-        *comparison_issues,
-        *snapshot_issues,
-    ]
     if str(state.get("run_id") or "") != source_dir.name:
         issues.append("source_run_id_mismatch")
     if state.get("status") != "success":
@@ -210,23 +208,33 @@ def validate_review_evidence_freshness(
     *,
     current_workspace_snapshot: ReviewWorkspaceSnapshot | None = None,
 ) -> EvidenceFreshness:
+    review, recorded = _review_evidence(workspace, repo_path, review_run, current_workspace_snapshot)
+    if recorded is None:
+        return review
+    try:
+        from .gate_runtime import evaluate_risk
+
+        expected = evaluate_risk(workspace, repo_path, review.source_run, review_snapshot_id=review.snapshot_id)
+    except Exception:  # noqa: BLE001 - 无法重算时不得信任 review 的自动通过
+        return replace(review, fresh=False, issues=(*review.issues, "review_risk_gate_recomputation_failed"))
+    if recorded != gate_result_semantics(expected):
+        return replace(review, fresh=False, issues=(*review.issues, "review_risk_gate_result_mismatch"))
+    return review
+
+
+def _review_evidence(
+    workspace: Path, repo_path: Path, review_run: str, current_workspace_snapshot: ReviewWorkspaceSnapshot | None,
+) -> tuple[EvidenceFreshness, tuple[object, ...] | None]:
+    """只读审查记录；调用方必须与当次独立重算的门禁语义比对。"""
     repo = repo_path.resolve()
     review_dir = resolve_run_dir(workspace, review_run)
     review_issues: list[str] = []
     state, context, verdict = _validate_review_files(
         _read_review_files(review_dir), review_dir, repo, review_issues,
     )
-    comparison_base_sha, comparison_paths, comparison_issues = comparison_binding_from_mapping(context)
-    current_snapshot, snapshot_issues = _capture_current_workspace_snapshot(
-        workspace,
-        repo,
-        current_workspace_snapshot,
-        comparison_base_sha=comparison_base_sha,
-        comparison_paths=comparison_paths,
-        capture_workspace=capture_runtime_workspace,
-    )
+    current_snapshot, issues, _, _ = _evidence_workspace(workspace, repo, context, current_workspace_snapshot)
     current_fingerprint = current_snapshot.fingerprint if current_snapshot else ""
-    issues = [*comparison_issues, *snapshot_issues, *review_issues]
+    issues.extend(review_issues)
     source_run = state.source_run if state else ""
     if not state:
         issues.append("review_repo_mismatch")
@@ -234,6 +242,7 @@ def validate_review_evidence_freshness(
         issues.append("review_evidence_inconsistent")
     if context.get("workspace_changed_during_review"):
         issues.append("workspace_changed_during_review")
+    recorded = None
     trusted_fingerprint = snapshot_id = ""
     if source_run:
         try:
@@ -249,7 +258,7 @@ def validate_review_evidence_freshness(
             issues.extend(reflect_freshness.issues)
             trusted_fingerprint = reflect_freshness.trusted_workspace_fingerprint
             snapshot_id = reflect_freshness.snapshot_id
-        _validate_review_risk_gate(workspace, repo, source_run, context, verdict, issues)
+        recorded = _recorded_review_gate(source_run, context, verdict, issues)
 
     review_fingerprints = {
         str(context.get("source_workspace_fingerprint") or ""),
@@ -270,18 +279,12 @@ def validate_review_evidence_freshness(
         source_run=source_run,
         review_run=review_dir.name,
         snapshot_id=snapshot_id,
-    )
+    ), recorded
 
 
-def _validate_review_risk_gate(
-    workspace: Path,
-    repo_path: Path,
-    source_run: str,
-    context: dict[str, Any],
-    verdict: ReviewVerdict | None,
-    issues: list[str],
-) -> None:
-    """重算 review 所依赖 Reflect 的风险门禁，禁止本地伪造 approve 覆盖人工审查。"""
+def _recorded_review_gate(
+    source_run: str, context: dict[str, Any], verdict: ReviewVerdict | None, issues: list[str],
+) -> tuple[object, ...] | None:
     recorded_gate = context.get("risk_gate")
     if not isinstance(recorded_gate, dict):
         issues.append("review_risk_gate_missing")
@@ -297,17 +300,26 @@ def _validate_review_risk_gate(
         issues.append("review_risk_gate_result_invalid")
         return
 
-    try:
-        # gate_runtime 在模块加载时依赖本模块；延迟导入可避免循环依赖。
-        from .gate_runtime import evaluate_risk
+    issues.extend(disclosure_issues("review", recorded_result, verdict))
+    return gate_result_semantics(recorded_result)
 
-        expected_result = evaluate_risk(workspace, repo_path, source_run)
-    except Exception:  # noqa: BLE001 - 无法重算时不得信任 review 的自动通过
+
+def _loop_directory(workspace: Path, loop_run: str | Path) -> Path:
+    return loop_run.resolve() if isinstance(loop_run, Path) else resolve_run_dir(workspace, loop_run)
+
+
+def _bound_review_snapshot_id(
+    state: LoopAutomationState, review: EvidenceFreshness | None, issues: list[str],
+) -> str | None:
+    """只接受本轮审查的成功门禁，不能回退取前一轮的记录。"""
+    if review is None:
+        return None
+    last = state.iterations[-1] if state.iterations else None
+    if (not last or last.lifecycle != "completed" or last.risk_gate_status != "success"
+            or last.review_run != review.review_run or last.reflect_run != review.source_run):
         issues.append("review_risk_gate_recomputation_failed")
-        return
-    if gate_result_semantics(recorded_result) != gate_result_semantics(expected_result):
-        issues.append("review_risk_gate_result_mismatch")
-    issues.extend(disclosure_issues("review", expected_result, verdict))
+        return None
+    return review.snapshot_id
 
 
 def validate_loop_artifact_integrity(
@@ -316,12 +328,9 @@ def validate_loop_artifact_integrity(
     loop_run: str | Path,
     *,
     state: LoopAutomationState | None = None,
+    review: EvidenceFreshness | None = None,
 ) -> LoopArtifactIntegrity:
-    loop_dir = (
-        loop_run.resolve()
-        if isinstance(loop_run, Path)
-        else resolve_run_dir(workspace, loop_run)
-    )
+    loop_dir = _loop_directory(workspace, loop_run)
     issues: list[str] = []
     if state is None:
         state, state_issue = _load_loop_state(loop_dir / "state.json")
@@ -343,6 +352,7 @@ def validate_loop_artifact_integrity(
         and state.iterations[-1].lifecycle != "completed"
     ):
         issues.append("loop_success_latest_iteration_interrupted")
+    review_snapshot_id = _bound_review_snapshot_id(state, review, issues)
     _validate_project_policy_snapshot(loop_dir, repo_path, state, issues)
     issues.extend(worker_rerun_binding_issues(loop_dir, state))
 
@@ -402,6 +412,7 @@ def validate_loop_artifact_integrity(
             iteration,
             workspace=workspace if recompute_from_current_workspace else None,
             repo_path=current_repo,
+            review_snapshot_id=review_snapshot_id if recompute_from_current_workspace else None,
             trace_path=loop_dir / "trace.jsonl",
         )
         issues.extend(f"{prefix}_{issue}" for issue in gate_integrity.issues)
@@ -518,16 +529,8 @@ def validate_loop_evidence_freshness(
     loop_run: str | Path,
 ) -> EvidenceFreshness:
     repo = repo_path.resolve()
-    loop_dir = (
-        loop_run.resolve()
-        if isinstance(loop_run, Path)
-        else resolve_run_dir(workspace, loop_run)
-    )
-    evidence_freshness, _ = _validate_loop_evidence_freshness(
-        workspace,
-        repo,
-        loop_dir,
-    )
+    loop_dir = _loop_directory(workspace, loop_run)
+    evidence_freshness, _ = _validate_loop_evidence_freshness(workspace, repo, loop_dir)
     return evidence_freshness
 
 
@@ -539,24 +542,12 @@ def validate_loop_evidence_snapshot(
     state: LoopAutomationState | None = None,
 ) -> LoopEvidenceValidationSnapshot:
     repo = repo_path.resolve()
-    loop_dir = (
-        loop_run.resolve()
-        if isinstance(loop_run, Path)
-        else resolve_run_dir(workspace, loop_run)
-    )
+    loop_dir = _loop_directory(workspace, loop_run)
     evidence_freshness, artifact_integrity = _validate_loop_evidence_freshness(
-        workspace,
-        repo,
-        loop_dir,
-        state=state,
+        workspace, repo, loop_dir, state=state,
     )
     if artifact_integrity is None:
-        artifact_integrity = validate_loop_artifact_integrity(
-            workspace,
-            repo,
-            loop_dir,
-            state=state,
-        )
+        artifact_integrity = validate_loop_artifact_integrity(workspace, repo, loop_dir, state=state)
     return LoopEvidenceValidationSnapshot(
         artifact_integrity=artifact_integrity,
         evidence_freshness=evidence_freshness,
@@ -575,24 +566,8 @@ def _validate_loop_evidence_freshness(
         if state is not None
         else _read_json(loop_dir / "state.json")
     )
-    comparison_base_sha, comparison_paths, comparison_issues = (
-        comparison_binding_from_mapping(
-            state_payload
-        )
-    )
-    current_snapshot, snapshot_issues = _capture_current_workspace_snapshot(
-        workspace,
-        repo,
-        None,
-        comparison_base_sha=comparison_base_sha,
-        comparison_paths=comparison_paths,
-        capture_workspace=capture_runtime_workspace,
-    )
+    current_snapshot, issues, _, _ = _evidence_workspace(workspace, repo, state_payload)
     current_fingerprint = current_snapshot.fingerprint if current_snapshot else ""
-    issues = [
-        *comparison_issues,
-        *snapshot_issues,
-    ]
     if str(state_payload.get("run_id") or "") != loop_dir.name:
         issues.append("loop_run_id_mismatch")
     if not _repo_matches(state_payload.get("repo_path"), repo):
@@ -601,44 +576,23 @@ def _validate_loop_evidence_freshness(
     latest = iterations[-1] if iterations else {}
     review_run = str(latest.get("review_run") or "")
     reflect_run = str(latest.get("reflect_run") or "")
-    if not review_run:
-        issues.append("trusted_review_missing")
-        return (
-            _freshness(
-                issues,
-                current_fingerprint,
-                source_run=reflect_run,
-            ),
-            None,
-        )
     try:
-        review_freshness = validate_review_evidence_freshness(
-            workspace,
-            repo,
-            review_run,
-            current_workspace_snapshot=current_snapshot,
-        )
+        review_freshness, recorded_gate = _review_evidence(workspace, repo, review_run, current_snapshot)
     except FileNotFoundError:
         issues.append("trusted_review_missing")
-        return (
-            _freshness(
-                issues,
-                current_fingerprint,
-                source_run=reflect_run,
-                review_run=review_run,
-            ),
-            None,
-        )
+        return _freshness(issues, current_fingerprint, source_run=reflect_run, review_run=review_run), None
     issues.extend(review_freshness.issues)
     if reflect_run != review_freshness.source_run:
         issues.append("loop_review_source_mismatch")
     artifact_integrity = validate_loop_artifact_integrity(
-        workspace,
-        repo,
-        loop_dir,
-        state=state,
+        workspace, repo, loop_dir, state=state, review=review_freshness if review_freshness.fresh else None,
     )
     issues.extend(artifact_integrity.issues)
+    if recorded_gate is not None and not issues:
+        if not artifact_integrity.risk_gate_results:
+            issues.append("review_risk_gate_recomputation_failed")
+        elif recorded_gate != gate_result_semantics(artifact_integrity.risk_gate_results[-1]):
+            issues.append("review_risk_gate_result_mismatch")
     return (
         _freshness(
             issues,

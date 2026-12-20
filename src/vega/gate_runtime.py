@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .comparison_binding import collect_gate_comparison_evidence
 from .git_read import run_git_text
-from .loop_evidence import validate_reflect_evidence_freshness
+from .loop_evidence import EvidenceFreshness, validate_reflect_evidence_freshness
 from .models import GateReason, GateResult, GateState
 from .project_config import (
     ProjectConfigCheckResult,
@@ -216,24 +216,32 @@ class GateRuntime:
         return run_dir
 
 
+def _gate_source(
+    workspace: Path, repo: Path, source_run: str, review_snapshot_id: str | None,
+    *, before: EvidenceFreshness | None = None,
+) -> EvidenceFreshness:
+    current = validate_reflect_evidence_freshness(workspace, repo, source_run)
+    if not current.fresh:
+        reason = "Gate 评估期间目标仓库快照发生变化" if before else "Gate source reflect 与目标仓库或当前快照不一致"
+        raise ValueError(reason + "：" + ", ".join(current.issues))
+    if before is not None and current != before:
+        raise ValueError("风险重算期间 Reflect 证据已变化")
+    if review_snapshot_id is not None and current.snapshot_id != review_snapshot_id:
+        raise ValueError("风险重算前 Reflect 与审查快照不一致")
+    return current
+
+
 def evaluate_risk(
     workspace: Path,
     repo_path: Path,
     source_run: str,
     scope_profile: str | None = None,
+    *,
+    review_snapshot_id: str | None = None,
 ) -> GateResult:
     repo = repo_path.resolve()
     source_dir = resolve_run_dir(workspace, source_run)
-    freshness = validate_reflect_evidence_freshness(
-        workspace,
-        repo,
-        source_dir.name,
-    )
-    if not freshness.fresh:
-        raise ValueError(
-            "Gate source reflect 与目标仓库或当前快照不一致："
-            + ", ".join(freshness.issues)
-        )
+    freshness = _gate_source(workspace, repo, source_dir.name, review_snapshot_id)
     reflect_state = _read_json(source_dir / "state.json")
     _, _, diff_check, name_status, numstat = collect_gate_comparison_evidence(
         repo,
@@ -421,16 +429,7 @@ def evaluate_risk(
             )
         )
 
-    final_freshness = validate_reflect_evidence_freshness(
-        workspace,
-        repo,
-        source_dir.name,
-    )
-    if not final_freshness.fresh:
-        raise ValueError(
-            "Gate 评估期间目标仓库快照发生变化："
-            + ", ".join(final_freshness.issues)
-        )
+    _gate_source(workspace, repo, source_dir.name, review_snapshot_id, before=freshness)
     risk = _overall_risk(reasons)
     return GateResult(
         risk=risk,

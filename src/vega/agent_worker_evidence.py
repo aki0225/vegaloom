@@ -18,7 +18,7 @@ from .agent_core_observation import (
     verification_status as _verification_status,
 )
 from .agent_change_run import ChangeRunContext, current_change_work_item
-from .agent_change_fix_packet import ChangeFixPacket, load_current_fix_packet, render_fix_packet
+from .agent_change_fix_packet import load_current_fix_packet, render_fix_packet
 from .agent_contract import (
     AgentObservation,
     AgentPlan,
@@ -193,14 +193,9 @@ def require_executable_work_item(
     return work_item
 
 
-def require_repair_child(
-    workspace: Path,
-    run_dir: Path,
-    state: AgentState,
-    repo: Path,
-) -> Path:
-    """从最近安全 Checkpoint 恢复同一 Work Item 的失败 child。"""
-
+def prepare_repair(workspace: Path, prepared: PreparedWorkerAttempt) -> tuple[Path, str]:
+    """在派发锁内确认失败 child 已停止，再按同一来源生成提示。"""
+    run_dir, state = prepared.run_dir, prepared.state
     if "repair" not in state.allowed_actions or not state.latest_checkpoint_id:
         raise ValueError("当前状态没有可复用的 repair child")
     checkpoint = load_agent_checkpoint(
@@ -213,12 +208,11 @@ def require_repair_child(
         or (state.run_kind != "change" and len(checkpoint.failed_attempts) != 1)
     ):
         raise ValueError("最近 Checkpoint 没有唯一失败 child，拒绝猜测 repair 来源")
-    if state.run_kind == "change":
-        child_run = load_current_fix_packet(workspace, run_dir, state).source_child_run
-    else:
-        child_run = checkpoint.failed_attempts[0]
+    child_run = checkpoint.failed_attempts[-1]
     child_dir = resolve_run_dir(workspace, child_run)
-    child_state = load_child_state(child_dir, repo)
+    if state.run_kind == "change" and child_dir.name != child_run:
+        raise ValueError("最近 Checkpoint 的失败 child 与目录身份不一致")
+    child_state = load_child_state(child_dir, prepared.repo)
     if (
         child_state.status != "needs_human"
         or child_state.current_step == "waiting_for_worker"
@@ -226,22 +220,12 @@ def require_repair_child(
     ):
         raise ValueError("失败 child 尚未形成可继续的 Core 结果")
     require_child_quiescent(child_dir)
-    return child_dir
-
-
-def build_repair_prompt(
-    child_dir: Path,
-    task_brief: str,
-    *,
-    fix_packet: ChangeFixPacket | None = None,
-) -> str:
-    """只把当前 Task Brief 与结构化修复要求交给新 Worker。"""
-
-    if fix_packet is not None:
-        return (
-            f"{task_brief.rstrip()}\n\n"
-            f"{render_fix_packet(fix_packet).strip()}\n"
-        )
+    task_brief = prepared.task_brief.rstrip()
+    if state.run_kind == "change":
+        packet = load_current_fix_packet(workspace, run_dir, state)
+        if packet.source_child_run != child_run:
+            raise ValueError("当前 Fix Packet 与已检查的失败 child 不一致")
+        return child_dir, f"{task_brief}\n\n{render_fix_packet(packet).strip()}\n"
 
     candidates = sorted(child_dir.glob("iterations/*/fix-prompt.md"))
     if not candidates:
@@ -252,11 +236,7 @@ def build_repair_prompt(
         raise ValueError("无法读取失败 child 的 fix-prompt.md") from exc
     if not fix_prompt.strip():
         raise ValueError("失败 child 的 fix-prompt.md 为空")
-    return (
-        f"{task_brief.rstrip()}\n\n"
-        "## 当前修复要求\n\n"
-        f"{fix_prompt.strip()}\n"
-    )
+    return child_dir, f"{task_brief}\n\n## 当前修复要求\n\n{fix_prompt.strip()}\n"
 
 
 def require_waiting_child(child_dir: Path, repo: Path) -> LoopAutomationState:

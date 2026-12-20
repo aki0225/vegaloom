@@ -9,19 +9,17 @@ from .agent_worker_evidence import (
     ExecutedWorkerAttempt,
     PreparedWorkerAttempt,
     WorkerClaim,
-    build_repair_prompt,
     decision_label,
     hash_evidence_refs,
+    prepare_repair,
     require_child_quiescent,
     require_executable_work_item,
-    require_repair_child,
     require_terminal_worker_execution,
     require_waiting_child,
     write_child_summary,
 )
 from .agent_candidate_pipeline import CandidatePipeline
 from .agent_change_control import require_change_review_budget
-from .agent_change_fix_packet import load_current_fix_packet
 from .agent_change_run import load_change_run_context
 from .agent_change_core import (
     initialize_change_core_child,
@@ -271,30 +269,16 @@ class SupervisorAgentProviderAdapter:
         self,
         prepared: PreparedWorkerAttempt,
     ) -> tuple[Path, str]:
+        prompt = prepared.task_brief
+        if prepared.attempt_number != 1 and not prepared.resumed_before_core:
+            previous, prompt = prepare_repair(self.workspace, prepared)
+            if prepared.change_context is None:
+                self._event(f"repair child 已恢复：{previous.name}")
+                return previous, prompt
         if prepared.change_context is not None:
-            if prepared.attempt_number == 1 or prepared.resumed_before_core:
-                prompt = prepared.task_brief
-            else:
-                previous_child = require_repair_child(
-                    self.workspace,
-                    prepared.run_dir,
-                    prepared.state,
-                    prepared.repo,
-                )
-                fix_packet = load_current_fix_packet(
-                    self.workspace,
-                    prepared.run_dir,
-                    prepared.state,
-                )
-                prompt = build_repair_prompt(
-                    previous_child,
-                    prepared.task_brief,
-                    fix_packet=fix_packet,
-                )
             child_dir = reserve_change_core_child(self.loop_runtime)
             self._event(f"ChangeRun child 已预留：{child_dir.name}")
-            return child_dir, prompt
-        if prepared.attempt_number == 1:
+        else:
             child_dir = self.loop_runtime.start(
                 BriefInput(
                     mode="bug",
@@ -313,15 +297,6 @@ class SupervisorAgentProviderAdapter:
             require_waiting_child(child_dir, prepared.repo)
             prompt = (child_dir / "worker-prompt.md").read_text(encoding="utf-8")
             self._event(f"child baseline 已冻结：{child_dir.name}")
-        else:
-            child_dir = require_repair_child(
-                self.workspace,
-                prepared.run_dir,
-                prepared.state,
-                prepared.repo,
-            )
-            prompt = build_repair_prompt(child_dir, prepared.task_brief)
-            self._event(f"repair child 已恢复：{child_dir.name}")
         return child_dir, prompt
 
     def _execute_worker(
