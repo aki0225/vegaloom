@@ -107,8 +107,20 @@ def test_only_actual_execution_log_is_referenced(tmp_path, monkeypatch, with_log
         assert raw.read_text(encoding="utf-8") == "raw fixture"
 
 
+def test_targeted_pytest_requires_whole_options():
+    from vega.verification import pytest_nodes
+
+    prefix = "python -I -B -m pytest "
+    report = "--junitxml={{vega_verification_temp}}/cases.xml test_a.py::test_case"
+    assert pytest_nodes(prefix + "-v -p no:cacheprovider -o pythonpath=src " + report) == ["test_a.py::test_case"]
+    for flags in ("-v-p no:cacheprovider ", "-q", "-o "):
+        with pytest.raises(ValueError):
+            pytest_nodes(prefix + flags + report)
+
+
 @pytest.mark.parametrize(("name", "body", "code"), [
     ("test_case", "", 0), ("test_case", "<failure/>", 1),
+    ("test_case", "<failure><skipped/></failure>", 1), ("test_case", "notrun", 0),
     ("test_case", "<skipped/>", 0), ("other", "", 0), ("test_case", "<error/>", 1),
     ("", "", 0), ("test_case", "", 1), ("test_case", "<failure/>", 17),
 ])
@@ -131,6 +143,8 @@ def test_targeted_pytest_requires_exact_execution(tmp_path, name, body, code):
 
 
 @pytest.mark.parametrize("change", [
+    ("</testsuite>", "<testcase classname='test_a' name='test_case'/></testsuite>"),
+    ("</testsuites>", "<testsuite/></testsuites>"), ("<testcase ", "<testcase file='other.py' "),
     ("testsuites", "notsuite"), ('skipped="0"', 'skipped="1"'), ('tests="1"', 'tests="0"'),
     ('errors="0"', 'errors="1"'), ('failures="0"', 'failures="1"'), ("<testcase ", '<testcase status="notrun" '),
 ])

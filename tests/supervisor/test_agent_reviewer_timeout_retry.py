@@ -1175,6 +1175,24 @@ def test_counterexample_requires_boolean_and_independent_sources():
     assert not AcceptanceSubmission(**payload, counterexample=False).counterexample
 
 
+def test_failed_check_keeps_pytest_error_after_redacted_source():
+    from vega.agent_change_fix_packet import _failed_check, pytest_output_line
+    from vega.redaction import redact_text
+
+    row = {"status": "failed", "checked_cases": {"test_value.py::test_value": "failed"},
+           "output": "x" * 2500 + "\npassword='first-part\nsecond-part'\n"
+                     "-----BEGIN PRIVATE KEY-----\nprivate-part\n-----END PRIVATE KEY-----\n"
+                     "tok\u202een=\nE   continuation-part,\n"
+                     "assert ok, f'expected=2 actual={value} token=[REDACTED]\r\n"
+                     "E   AssertionError: expected=2 actual=1 tok\u202een=hidden-part\n"}
+    excerpt = _failed_check({"verification_results": [{"results": [row]}]})
+    assert "expected=2 actual=1" in excerpt and "test_value.py::test_value" in excerpt
+    assert "-part" not in excerpt and "[REDACTED]" in excerpt
+    assert len(excerpt) <= 1800 and len(excerpt.splitlines()) == 1
+    baseline = redact_text(pytest_output_line(row["output"], 1200))
+    assert "expected=2 actual=1" in baseline and "-part" not in baseline and len(baseline) <= 1200
+
+
 @pytest.mark.parametrize("missing", [False, True])
 def test_bounded_baseline_follows_repair_and_read_only_reviews(tmp_path: Path, missing: bool) -> None:
     repo = _repo(tmp_path / "repo")

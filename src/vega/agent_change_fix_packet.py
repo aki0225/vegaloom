@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -20,7 +21,7 @@ from .agent_checkpoint_history import (
     checkpoint_matches_state, load_checkpoint_source_pair, ready_checkpoint_origin,
 )
 from .agent_run_status import latest_dispatch_binding
-from .redaction import write_redacted_json_once
+from .redaction import REDACTION_TEXT, write_redacted_json_once
 from .review_contract import ReviewFinding, ReviewVerdict
 from .run_utils import resolve_run_dir
 from .verification_summary import bounded_output
@@ -215,6 +216,13 @@ def finding_line(text: str, limit: int = 512) -> str:
     return " ".join(bounded_output(safe, limit).split())
 
 
+def pytest_output_line(output: str, limit: int) -> str:
+    # 仅在整段脱敏后的占位符与 pytest 诊断之间分隔，不能切断跨行凭据。
+    output = bounded_output(output, sys.maxsize)
+    output = re.sub(rf"{re.escape(REDACTION_TEXT)}\r?\n(?=E   |FAILED |ERROR )", REDACTION_TEXT + ",\n", output)
+    return finding_line(output, limit)
+
+
 def _failed_check(finish: dict) -> str | None:
     if not finish.get("verification_results"):
         raise ValueError("专项返修缺少已绑定的验证结果")
@@ -224,7 +232,7 @@ def _failed_check(finish: dict) -> str | None:
     item = rows[0]
     if item["status"] != "failed":
         return None
-    return finding_line(f"{item['checked_cases']} {item['output']}", 1800)
+    return pytest_output_line(f"{item['checked_cases']} {item['output']}", 1800)
 
 
 def render_fix_packet(packet: ChangeFixPacket) -> str:

@@ -411,12 +411,16 @@ def pytest_nodes(command: str) -> list[str]:
     marker = "--junitxml=" + VERIFICATION_TEMP_PLACEHOLDER + "/cases.xml "
     flags, sep, selection = command.removeprefix(prefix).partition(marker)
     nodes = [item[1:-1] if item.startswith('"') and item.endswith('"') else item for item in selection.split()]
-    flags = flags.replace("-p no:cacheprovider ", "").replace("-o pythonpath=src ", "").replace("-o pythonpath=. ", "")
+    args = iter(flags.split())
+    options = {"-p": {"no:cacheprovider"}, "-o": {"pythonpath=src", "pythonpath=."}}
+    singles = {"--rootdir=.", "--confcutdir=.", "-v", "-q", "--tb=short", "--disable-warnings", "--color=no"}
+    for arg in args:
+        if arg not in singles and next(args, None) not in options.get(arg, set()):
+            raise ValueError("专项命令包含额外参数")
     if (
         not command.startswith(prefix) or not sep or not 1 <= len(nodes) <= 8
         or len(set(nodes)) != len(nodes)
-        or set(flags.split()) - {"--rootdir=.", "--confcutdir=.", "-v", "-q",
-                                 "--tb=short", "--disable-warnings", "--color=no"}
+        or flags and not flags.endswith(" ")
         or any(not re.fullmatch(r"(?:\w+/)*\w+\.py::\w+(?:\[[-\w]+\])?", node) for node in nodes)
     ):
         raise ValueError("专项须明确登记 pytest 节点和独占临时目录中的 cases.xml")
@@ -451,7 +455,8 @@ def checked_pytest_cases(command: str, directory: Path | None, code: int) -> dic
         tags = [element.tag for element in case]
         if (case.tag != "testcase" or "status" in case.attrib
                 or case.get("classname") != file[:-3].replace("/", ".") or case.get("name") != name
-                or tags not in ([], ["failure"])):
+                or case.get("file", file) != file or (case.text or "").strip()
+                or tags not in ([], ["failure"]) or any(len(e) or (e.tail or "").strip() for e in case)):
             raise ValueError("专项用例身份不符、跳过或执行异常")
         outcomes[node] = "failed" if tags else "passed"
     failures = list(outcomes.values()).count("failed")
