@@ -40,6 +40,12 @@ VerificationFailureKind = Literal[
 ]
 
 
+@dataclass(frozen=True)
+class CandidateCheck:
+    command: str
+    requirements: dict[str, list[int]] | None = None  # 旧专项仅有写前基线
+
+
 @dataclass
 class VerificationRunResult:
     summary_path: Path
@@ -70,7 +76,7 @@ def run_project_verification(
     timeout_seconds: int | None = None,
     progress_reporter: Callable[[str, int], None] | None = None,
     verification_commands: list[str] | None = None,
-    baseline_check: str | None = None,
+    candidate_check: CandidateCheck | None = None,
     comparison_base_sha: str | None = None,
     comparison_paths: tuple[str, ...] = (),
 ) -> VerificationRunResult:
@@ -112,7 +118,9 @@ def run_project_verification(
         ),
         max_commands=command_limit,
     )
-    if baseline_check and (baseline_check != config.approval.bounded.baseline_check or baseline_check not in commands):
+    target = candidate_check.command if candidate_check else None
+    if candidate_check and (commands.count(target) != 1 or target not in config.verification.commands
+                            or candidate_check.requirements is None and target != config.approval.bounded.baseline_check):
         raise ValueError("批准的专项命令已漂移或缺失")
     run_id = _find_parent_run_id(output_dir)
     shell_kind = current_verification_shell_kind()
@@ -131,8 +139,10 @@ def run_project_verification(
                 terminate_grace_seconds=0.25,
                 progress_reporter=progress_reporter,
             ),
-            targeted=configured_command == baseline_check,
+            targeted=configured_command == target,
         )
+        if candidate_check and configured_command == target and candidate_check.requirements:
+            result["case_requirements"] = candidate_check.requirements
         results.append(result)
         if result["interruption_status"] is not None:
             break
@@ -405,18 +415,25 @@ def _decode_process_output(output: str | bytes | None) -> str:
     return output or ""
 
 
+PYTEST_REPORT = "--junitxml=" + VERIFICATION_TEMP_PLACEHOLDER + "/cases.xml"
+
+
 def pytest_nodes(command: str) -> list[str]:
     """试点只接受固定测试文件中的显式 pytest 节点，不展开表达式或目录。"""
     prefix = "python -I -B -m pytest "
-    marker = "--junitxml=" + VERIFICATION_TEMP_PLACEHOLDER + "/cases.xml "
+    marker = PYTEST_REPORT + " "
     flags, sep, selection = command.removeprefix(prefix).partition(marker)
     nodes = [item[1:-1] if item.startswith('"') and item.endswith('"') else item for item in selection.split()]
-    flags = flags.replace("-p no:cacheprovider ", "").replace("-o pythonpath=src ", "").replace("-o pythonpath=. ", "")
+    args = iter(flags.split())
+    options = {"-p": {"no:cacheprovider"}, "-o": {"pythonpath=src", "pythonpath=."}}
+    singles = {"--rootdir=.", "--confcutdir=.", "-v", "-q", "--tb=short", "--disable-warnings", "--color=no"}
+    for arg in args:
+        if arg not in singles and next(args, None) not in options.get(arg, set()):
+            raise ValueError("专项命令包含额外参数")
     if (
         not command.startswith(prefix) or not sep or not 1 <= len(nodes) <= 8
         or len(set(nodes)) != len(nodes)
-        or set(flags.split()) - {"--rootdir=.", "--confcutdir=.", "-v", "-q",
-                                 "--tb=short", "--disable-warnings", "--color=no"}
+        or flags and not flags.endswith(" ")
         or any(not re.fullmatch(r"(?:\w+/)*\w+\.py::\w+(?:\[[-\w]+\])?", node) for node in nodes)
     ):
         raise ValueError("专项须明确登记 pytest 节点和独占临时目录中的 cases.xml")
@@ -451,7 +468,8 @@ def checked_pytest_cases(command: str, directory: Path | None, code: int) -> dic
         tags = [element.tag for element in case]
         if (case.tag != "testcase" or "status" in case.attrib
                 or case.get("classname") != file[:-3].replace("/", ".") or case.get("name") != name
-                or tags not in ([], ["failure"])):
+                or case.get("file", file) != file or (case.text or "").strip()
+                or tags not in ([], ["failure"]) or any(len(e) or (e.tail or "").strip() for e in case)):
             raise ValueError("专项用例身份不符、跳过或执行异常")
         outcomes[node] = "failed" if tags else "passed"
     failures = list(outcomes.values()).count("failed")

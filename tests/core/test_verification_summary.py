@@ -109,6 +109,7 @@ def test_only_actual_execution_log_is_referenced(tmp_path, monkeypatch, with_log
 
 @pytest.mark.parametrize(("name", "body", "code"), [
     ("test_case", "", 0), ("test_case", "<failure/>", 1),
+    ("test_case", "<failure><skipped/></failure>", 1), ("test_case", "notrun", 0),
     ("test_case", "<skipped/>", 0), ("other", "", 0), ("test_case", "<error/>", 1),
     ("", "", 0), ("test_case", "", 1), ("test_case", "<failure/>", 17),
 ])
@@ -131,6 +132,8 @@ def test_targeted_pytest_requires_exact_execution(tmp_path, name, body, code):
 
 
 @pytest.mark.parametrize("change", [
+    ("</testsuite>", "<testcase classname='test_a' name='test_case'/></testsuite>"),
+    ("</testsuites>", "<testsuite/></testsuites>"), ("<testcase ", "<testcase file='other.py' "),
     ("testsuites", "notsuite"), ('skipped="0"', 'skipped="1"'), ('tests="1"', 'tests="0"'),
     ('errors="0"', 'errors="1"'), ('failures="0"', 'failures="1"'), ("<testcase ", '<testcase status="notrun" '),
 ])
@@ -143,3 +146,19 @@ def test_targeted_pytest_rejects_conflicting_totals(tmp_path, change):
     command = "python -I -B -m pytest --junitxml={{vega_verification_temp}}/cases.xml test_a.py::test_case"
     with pytest.raises(ValueError):
         checked_pytest_cases(command, tmp_path, 0)
+
+def test_parameterized_pytest_identity_is_exact_and_ordered(tmp_path):
+    from vega.verification import checked_pytest_cases
+
+    nodes = ["tests/test_a.py::test_x[a]", "tests/test_a.py::test_x[b]"]
+    command = "python -I -B -m pytest --junitxml={{vega_verification_temp}}/cases.xml " + " ".join(nodes)
+    for names in ("ab", "aa", "ba"):
+        cases = "".join(f'<testcase classname="tests.test_a" name="test_x[{k}]"/>' for k in names)
+        (tmp_path / "cases.xml").write_text(
+            f'<testsuites><testsuite tests="2" failures="0" skipped="0" errors="0">{cases}</testsuite></testsuites>'
+        )
+        if names == "ab":
+            assert checked_pytest_cases(command, tmp_path, 0) == dict.fromkeys(nodes, "passed")
+        else:
+            with pytest.raises(ValueError):
+                checked_pytest_cases(command, tmp_path, 0)

@@ -11,11 +11,13 @@ from .loop_project_policy import apply_runner_defaults, load_stable_start_policy
 from .models import BriefInput, BriefState, LoopAutomationState
 from .redaction import write_redacted_json_once
 from .brief_runtime import ACCEPTANCE_SUPPLEMENT_ARTIFACT
+from .verification import CandidateCheck, PYTEST_REPORT, pytest_nodes
 from .run_lock import RunMutationLock
 from .run_utils import create_run_dir, resolve_run_dir
 from .tracked_workspace import normalize_comparison_paths, validate_comparison_base
 
 if TYPE_CHECKING:
+    from .agent_change_run import ChangeRunContext
     from .finish_runtime import FinishRuntime
     from .loop_runtime import LoopAutomationRuntime
     from .workspace_inventory import WorkspaceSnapshot
@@ -26,7 +28,7 @@ class CoreChild:
     child_dir: Path
     repo: Path
     finish_runtime: FinishRuntime
-    baseline_check: str | None = None
+    candidate_check: CandidateCheck | None = None
 
     def verify(
         self,
@@ -45,7 +47,7 @@ class CoreChild:
             reviewer_name=reviewer_name,
             verify=True,
             verification_commands=list(commands),
-            **({"baseline_check": self.baseline_check} if self.baseline_check else {}),
+            **({"candidate_check": self.candidate_check} if self.candidate_check else {}),
             verification_retry_baseline=retry_baseline,
             **({"acceptance_supplement": acceptance_supplement} if acceptance_supplement else {}),
         )
@@ -58,7 +60,64 @@ class CoreChild:
 
     def load_summary(self) -> dict[str, object]:
         # 分开读取，摘要损坏时首次执行仍能记录已核验的 child 状态。
-        return load_finish_summary(self.child_dir, self.child_dir.name)
+        finish = load_finish_summary(self.child_dir, self.child_dir.name)
+        if self.candidate_check and self.candidate_check.requirements:
+            verify_case_finish(self.candidate_check, self.child_dir.name, finish)
+        return finish
+
+
+def registered_cases(context: ChangeRunContext) -> CandidateCheck | None:
+    """只关联批准文字与固定命令共有的独立节点，不从文字生成选择器。"""
+    if context.baseline_check or len(context.execution_plan.work_items) != 1:
+        return None
+    tokens = [set(text.split()) for text in context.contract.acceptance]
+    refs = {word for words in tokens for word in words if ".py::" in word}
+    commands = [
+        cmd for cmd in context.contract.required_verification
+        if PYTEST_REPORT in cmd.split() and refs.intersection(arg.strip('"') for arg in cmd.split())
+    ]
+    if not commands:
+        return None
+    if len(commands) != 1:
+        raise ValueError("候选专项须唯一登记")
+    nodes = pytest_nodes(commands[0])
+    return CandidateCheck(commands[0], {
+        node: [i for i, words in enumerate(tokens, 1) if node in words] for node in nodes
+    })
+
+
+def verify_case_finish(check: CandidateCheck, child: str, finish: dict) -> dict:
+    try:
+        latest = finish["iterations"][-1]
+        if latest.get("verification_failure_kind") or latest["verification_status"] not in {"passed", "failed"}:
+            raise ValueError("候选专项未形成完整验证记录")
+        return require_case_row(check, child, latest["iteration"], finish["verification_results"])
+    except (IndexError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("候选专项缺少当前验证记录") from exc
+
+
+def require_case_row(check: CandidateCheck | None, child: str, iteration: int, records: Sequence[dict]) -> dict:
+    """XML 仅在命令结束时采集。回放核对 Core 已冻结结果，不读取临时文件。"""
+    if not check:
+        return {}
+    try:
+        record = records[-1]
+        [row] = [r for r in record["results"] if r["configured_command"] == check.command]
+        if (type(iteration) is not int or type(record["iteration"]) is not int
+                or record["iteration"] != iteration or record["run_id"] != child
+                or row["case_requirements"] != check.requirements
+                or any(type(n) is not int for numbers in row["case_requirements"].values() for n in numbers)):
+            raise ValueError
+        cases = row["checked_cases"]
+        if cases.keys() != check.requirements.keys() or set(cases.values()) - {"passed", "failed"}:
+            raise ValueError
+        failed = "failed" in cases.values()
+        if (type(row["returncode"]) is not int or row["returncode"] != int(failed)
+                or row["status"] != ("failed" if failed else "passed")):
+            raise ValueError
+        return row
+    except (ValueError, AttributeError, IndexError, KeyError, TypeError) as exc:
+        raise ValueError("候选专项缺证或与当前批准、轮次、执行结果不一致") from exc
 
 
 def reserve_change_core_child(runtime: LoopAutomationRuntime) -> Path:

@@ -1175,18 +1175,65 @@ def test_counterexample_requires_boolean_and_independent_sources():
     assert not AcceptanceSubmission(**payload, counterexample=False).counterexample
 
 
-@pytest.mark.parametrize("missing", [False, True])
-def test_bounded_baseline_follows_repair_and_read_only_reviews(tmp_path: Path, missing: bool) -> None:
+def test_candidate_cases_require_explicit_single_item_registration(tmp_path):
+    from vega.agent_change_core import registered_cases
+    from vega.agent_approval_policy import trusted_test_files
+
+    node = "tests/test_one.py::test_case"
+    command = "python -I -B -m pytest --junitxml={{vega_verification_temp}}/cases.xml " + node
+    contract = SimpleNamespace(acceptance=["目标 " + node], required_verification=[command])
+    context = SimpleNamespace(contract=contract, baseline_check=None,
+                              execution_plan=SimpleNamespace(work_items=["one"]))
+    assert registered_cases(context).requirements == {node: [1]}
+    for other in (command.replace(node, "tests"), command.replace(".xml", ".xml.bak"),
+                  command.replace(node, node + "_other")):
+        contract.required_verification = [other]
+        assert registered_cases(context) is None
+    contract.required_verification = [command.replace(" -I", " -k case -I")]
+    with pytest.raises(ValueError, match="专项"):
+        registered_cases(context)
+    context.execution_plan.work_items.append("two")
+    assert registered_cases(context) is None
+    repo = _repo(tmp_path / "repo")
+    assert not trusted_test_files(repo, {"src/one.py"}, ["SRC/**"])
+    assert not trusted_test_files(repo, {"tests/test_one.py"}, ["src/**"])
+
+
+def test_failed_check_keeps_pytest_error_after_redacted_source():
+    from vega.agent_change_fix_packet import _failed_check, pytest_output_line
+    from vega.redaction import redact_text
+
+    row = {"status": "failed", "checked_cases": {"test_value.py::test_value": "failed"},
+           "output": "x" * 2500 + "\npassword='first-part\nsecond-part'\n"
+                     "-----BEGIN PRIVATE KEY-----\nprivate-part\n-----END PRIVATE KEY-----\n"
+                     "tok\u202een=\nE   continuation-part,\n"
+                     "assert ok, f'expected=2 actual={value} token=[REDACTED]\r\n"
+                     "E   AssertionError: expected=2 actual=1 tok\u202een=hidden-part\n"}
+    excerpt = _failed_check({"verification_results": [{"results": [row]}]}, required=False)
+    assert "expected=2 actual=1" in excerpt and "test_value.py::test_value" in excerpt
+    assert "-part" not in excerpt and "[REDACTED]" in excerpt
+    assert len(excerpt) <= 1800 and len(excerpt.splitlines()) == 1
+    baseline = redact_text(pytest_output_line(row["output"], 1200))
+    assert "expected=2 actual=1" in baseline and "-part" not in baseline and len(baseline) <= 1200
+
+
+@pytest.mark.parametrize("case", ["baseline", "missing", "human", "skip", "damaged"])
+def test_bounded_baseline_follows_repair_and_read_only_reviews(tmp_path: Path, case: str) -> None:
     repo = _repo(tmp_path / "repo")
     command = ("python -I -B -m pytest --rootdir=. --confcutdir=. -p no:cacheprovider -o pythonpath=. "
                "--tb=short --junitxml={{vega_verification_temp}}/cases.xml test_goal.py::test_goal")
+    human = case in {"human", "skip", "damaged"}
+    if human:
+        command += " test_goal.py::test_control"
+    control = "import pytest; pytest.skip()" if case == "skip" else "assert isinstance(value, int)"
     (repo / "test_goal.py").write_text(
         "from src.one import value\ndef test_goal():\n"
-        "    assert value == 2, f'expected=2 actual={value} token=synthetic-secret'\n", encoding="utf-8",
+        "    assert value == 2, f'expected=2 actual={value} token=synthetic-secret'\n"
+        f"def test_control():\n    {control}\n", encoding="utf-8",
     )
     (repo / ".gitignore").write_text("/.tmp/vega-verification/\n__pycache__/\n")
     config = repo / ".vega.yaml"
-    config.write_text(config.read_text().replace("python -m compileall -q src", command) + (
+    config.write_text(config.read_text().replace("python -m compileall -q src", command) + ("" if human else
         "approval:\n  bounded:\n    enabled: true\n    policy_id: trial\n    allowed_paths: [src/**]\n"
         "    max_changed_files: 1\n    max_work_items: 1\n    max_repair_rounds: 3\n"
         f"    max_auto_replans: 1\n    baseline_check: {command}\n"
@@ -1195,25 +1242,57 @@ def test_bounded_baseline_follows_repair_and_read_only_reviews(tmp_path: Path, m
     _git(repo, "commit", "-m", "登记专项测试")
     runtime = SupervisorAgentRuntime(tmp_path)
     contract = ChangeContract(
-        task_id="value", goal="返回 2", acceptance=["须实测 value 为 2"], required_verification=[command],
+        task_id="value", goal="返回 2", required_verification=[command],
+        acceptance=(["目标 test_goal.py::test_goal", "保持 test_goal.py::test_control"]
+                    if human else ["须实测 value 为 2"]),
         authority_envelope=ChangeAuthorityEnvelope(allowed_paths=["src/one.py"], max_changed_files=1),
     )
     plan = ExecutionPlan(task_id="value", contract_revision=1, work_items=[
         ExecutionWorkItem(work_item_id="WI-01", objective="返回 2", likely_files=["src/one.py"]),
     ])
     run = runtime.start_change(repo, contract=contract, execution_plan=plan).run_dir
-    runtime.approve_bounded(run.name)
-    reviewer = _Reviewer(["success", "acceptance_missing", "success"] if missing else ["success"])
+    if human:
+        runtime.approve(run.name, actor="user")
+    else:
+        runtime.approve_bounded(run.name)
+    reviewer = _Reviewer(["success", "acceptance_missing", "success"] if case in {"missing", "damaged"} else ["success"])
     loop = LoopAutomationRuntime(tmp_path, reviewer_runner=reviewer)
     worker = _Worker()
     result = SupervisorAgentProviderAdapter(
         tmp_path, worker_runner=worker, loop_runtime=loop,
     ).run(run.name, timeout_seconds=60)
-    if missing:
+    if case == "skip":
+        assert result.state.phase == "needs_human" and not reviewer.prompts and worker.calls == 1
+        return
+    if case in {"missing", "damaged"}:
         from vega.agent_persistence import save_agent_state
         from vega.agent_verification_retry import SupervisorAgentVerificationRetry
 
-        assert result.state.phase == "needs_human" and result.state.baseline_sha256
+        assert result.state.phase == "needs_human"
+        if human:
+            path = next(p for p in tmp_path.glob("runs/*/iterations/*/verification-result.json")
+                        if json.loads(p.read_bytes())["failed_count"] == 0)
+            record = json.loads(path.read_bytes())
+            row = record["results"][0]
+            (Path(record["repo_path"]) / row["verification_temp"] / "cases.xml").unlink()
+            source = reviewer_timeout_retry.prepare_reviewer_timeout_source(tmp_path, run.name, acceptance=True)
+            assert source.candidate_sha == result.state.active_candidate_sha
+            for key, value in (
+                ("case_requirements", {"test_goal.py::test_goal": [2], "test_goal.py::test_control": [1]}),
+                ("case_requirements", {"test_goal.py::test_goal": [True], "test_goal.py::test_control": [2]}),
+                ("checked_cases", {"test_goal.py::test_goal": "passed", "test_goal.py::test_control": "failed"}),
+                ("checked_cases", []), ("checked_cases", None),
+            ):
+                original = row.pop(key)
+                if value is not None:
+                    row[key] = value
+                path.write_text(json.dumps(record))
+                with pytest.raises(ValueError, match="专项"):
+                    reviewer_timeout_retry.prepare_reviewer_timeout_source(tmp_path, run.name, acceptance=True)
+                row[key] = original
+            assert reviewer.calls == worker.calls == 2
+            return
+        assert result.state.baseline_sha256
         assert "须实测 value 为 2" in reviewer.prompts[1] and "缺必要实测不得 approve" in reviewer.prompts[1]
         save_agent_state(run / "agent-state.json", result.state.model_copy(update={"baseline_sha256": None}))
         payload = {"run_id": run.name, "candidate_sha": result.state.active_candidate_sha,
@@ -1230,6 +1309,18 @@ def test_bounded_baseline_follows_repair_and_read_only_reviews(tmp_path: Path, m
     assert worker.calls == 2 and "expected=2 actual=1" in worker.prompts[1]
     assert "synthetic-secret" not in worker.prompts[1]
     assert len(reviewer.prompts) == 3 and "最终集成审查" in reviewer.prompts[-1]
+    if human:
+        report = (run / "agent-final-report.md").read_text(encoding="utf-8")
+        assert "验收 2 · test_goal.py::test_control · passed" in report
+        assert "验收 1 · test_goal.py::test_goal · passed" in report and "· failed" not in report
+        assert not result.state.baseline_sha256
+        assert not list(run.glob("executions/environment-prepare/*/*/execution.json"))
+        assert "验收 1 · test_goal.py::test_goal · failed" in reviewer.prompts[0]
+        for prompt in reviewer.prompts[1:]:
+            assert "控制器写入前专项基线" not in prompt
+            assert "验收 1 · test_goal.py::test_goal · passed" in prompt
+            assert "验收 2 · test_goal.py::test_control · passed" in prompt
+        return
     assert all("控制器写入前专项基线" in text and "expected=2 actual=0" in text for text in reviewer.prompts)
     assert len(list(run.glob("executions/environment-prepare/*/*/execution.json"))) == 1
 
