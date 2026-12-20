@@ -136,6 +136,7 @@ def validate_iteration_risk_gate_artifacts(
     workspace: Path | None = None,
     repo_path: Path | None = None,
     trace_path: Path | None = None,
+    review_snapshot_id: str | None = None,
 ) -> LoopRiskGateArtifactIntegrity:
     """校验 loop 内风险门禁产物与 iteration state 是否绑定一致。
 
@@ -180,7 +181,7 @@ def validate_iteration_risk_gate_artifacts(
         result = _validate_success_result(payload, iteration, issues)
         if result:
             _validate_result_policy(result, issues)
-            _validate_recomputed_result(workspace, repo_path, iteration, result, issues)
+            _validate_recomputed_result(workspace, repo_path, iteration, result, issues, review_snapshot_id)
     else:
         if not isinstance(payload.get("code"), str) or not payload["code"].strip():
             issues.append("risk_gate_failure_code_missing")
@@ -307,6 +308,7 @@ def _validate_recomputed_result(
     iteration: LoopIterationState,
     result: GateResult,
     issues: list[str],
+    review_snapshot_id: str | None,
 ) -> None:
     """以已绑定 Reflect 和当前可信快照重算风险结论，拒绝只改本地产物的降级。"""
     if workspace is None or repo_path is None or not iteration.reflect_run:
@@ -315,7 +317,7 @@ def _validate_recomputed_result(
         # gate_runtime 在模块加载时依赖 loop_evidence；这里延迟导入以避免循环依赖。
         from .gate_runtime import evaluate_risk
 
-        expected = evaluate_risk(workspace, repo_path, iteration.reflect_run)
+        expected = evaluate_risk(workspace, repo_path, iteration.reflect_run, review_snapshot_id=review_snapshot_id)
     except Exception:  # noqa: BLE001 - 重算失败不能把旧结果视为可信
         issues.append("risk_gate_recomputation_failed")
         return

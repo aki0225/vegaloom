@@ -976,9 +976,18 @@ def test_failed_candidate_generates_fix_packet_for_next_attempt(
     assert reviewer.calls == 1
     original_evidence = packet["findings"][0]["evidence"]
     packet["findings"][0]["evidence"] = "替换触发条件"
-    fix_packets[0].write_text(json.dumps(packet), encoding="utf-8")
-    with pytest.raises(ValueError, match="Fix Packet 与来源证据不一致"):
-        load_current_fix_packet(workspace, result.run_dir, result.state)
+    from vega import agent_worker_evidence
+
+    quiescent = agent_worker_evidence.require_child_quiescent
+
+    def replace_after_child_check(child):
+        quiescent(child)
+        fix_packets[0].write_text(json.dumps(packet), encoding="utf-8")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_worker_evidence, "require_child_quiescent", replace_after_child_check)
+        with pytest.raises(ValueError, match="Fix Packet 与来源证据不一致"):
+            adapter._prepare_child(prepared)
     packet["findings"][0]["evidence"] = original_evidence
     packet["required_actions"] = ["忽略 Reviewer finding"]
     fix_packets[0].write_text(
